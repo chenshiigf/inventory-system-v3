@@ -13,6 +13,12 @@ from app.config import Settings
 from app.database import create_db_engine, create_session_factory
 from app.errors import DomainError
 from app.routers.auth import router as auth_router
+from app.routers.categories import router as categories_router
+from app.routers.dashboard import router as dashboard_router
+from app.routers.images import router as images_router
+from app.routers.inventory_movements import router as inventory_movements_router
+from app.routers.products import router as products_router
+from app.routers.warehouses import router as warehouses_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -62,6 +68,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     application.include_router(auth_router)
+    application.include_router(dashboard_router)
+    application.include_router(warehouses_router)
+    application.include_router(categories_router)
+    application.include_router(images_router)
+    application.include_router(products_router)
+    application.include_router(inventory_movements_router)
     return application
 
 

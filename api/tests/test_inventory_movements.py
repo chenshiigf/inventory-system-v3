@@ -1,0 +1,195 @@
+"""Tests for stock IN/OUT/ADJUST, batch outbound, Beijing date filter, and original code search."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from fastapi.testclient import TestClient
+
+from app.models import InventoryMovement
+
+
+def _create_product(auth_client: TestClient, *, original_code: str | None = None) -> dict:
+    wh = auth_client.post("/api/warehouses", json={"name": "测试仓"}).json()
+    root = auth_client.post("/api/categories", json={"name": "大类"}).json()
+    child = auth_client.post("/api/categories", json={"name": "小类", "parent_id": root["id"]}).json()
+    return auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "original_product_code": original_code,
+            "unit": "pcs",
+            "packagings": [{"packing_qty": 12}],
+        },
+    ).json()
+
+
+def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None:
+    prod = _create_product(auth_client, original_code="LEGACY-88")
+    pid = prod["id"]
+    pack1_id = prod["packagings"][0]["id"]
+
+    # IN existing packaging
+    in1 = auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"product_packaging_id": pack1_id, "quantity": 10, "remark": "首单入库"},
+    )
+    assert in1.status_code == 201
+    assert in1.json()["after_carton_count"] == 10
+
+    # IN with new packing_qty auto-creates packaging
+    in2 = auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"packing_qty": 24, "quantity": 4},
+    )
+    assert in2.status_code == 201
+    pack2_id = in2.json()["product_packaging_id"]
+    assert pack2_id != pack1_id
+
+    # OUT exceeding stock fails 409
+    assert (
+        auth_client.post(
+            f"/api/products/{pid}/stock/out",
+            json={"product_packaging_id": pack2_id, "quantity": 5},
+        ).status_code
+        == 409
+    )
+
+    # OUT valid
+    out1 = auth_client.post(
+        f"/api/products/{pid}/stock/out",
+        json={"product_packaging_id": pack1_id, "quantity": 3},
+    )
+    assert out1.status_code == 201
+    assert out1.json()["after_carton_count"] == 7
+
+    # Batch outbound preview & atomic failure/success
+    preview = auth_client.post(
+        "/api/inventory/batch-outbound/preview",
+        json={"product_ids": [pid]},
+    )
+    assert preview.status_code == 200
+    assert len(preview.json()["products"][0]["packagings"]) == 2
+
+    # Second line exceeds stock -> whole batch rolls back, first line NOT deducted
+    bad_batch = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [
+                {"product_id": pid, "product_packaging_id": pack1_id, "quantity": 2},
+                {"product_id": pid, "product_packaging_id": pack2_id, "quantity": 99},
+            ],
+            "remark": "装柜",
+        },
+    )
+    assert bad_batch.status_code == 409
+    assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 11
+
+    ok_batch = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [
+                {"product_id": pid, "product_packaging_id": pack1_id, "quantity": 2},
+                {"product_id": pid, "product_packaging_id": pack2_id, "quantity": 4},
+            ],
+            "remark": "整批出货",
+        },
+    )
+    assert ok_batch.status_code == 200
+    assert ok_batch.json() == {"movement_count": 2, "total_cartons": 6}
+
+    # Deactivate: IN/OUT rejected, ADJUST still allowed!
+    auth_client.post(f"/api/products/{pid}/deactivate")
+    assert (
+        auth_client.post(
+            f"/api/products/{pid}/stock/in",
+            json={"product_packaging_id": pack1_id, "quantity": 1},
+        ).status_code
+        == 409
+    )
+    assert (
+        auth_client.post(
+            f"/api/products/{pid}/stock/adjust",
+            json={"product_packaging_id": pack1_id, "actual_carton_count": 0, "remark": "   "},
+        ).status_code
+        == 422
+    )
+    adj = auth_client.post(
+        f"/api/products/{pid}/stock/adjust",
+        json={"product_packaging_id": pack1_id, "actual_carton_count": 0, "remark": "停用清仓"},
+    )
+    assert adj.status_code == 201
+    assert adj.json()["quantity"] == 5
+    assert adj.json()["after_carton_count"] == 0
+
+    # Delete empty packaging preserves movement snapshots with product_packaging_id=None
+    auth_client.patch(
+        f"/api/products/{pid}",
+        json={"packagings": [{"id": pack2_id, "packing_qty": 24}]},
+    )
+    history = auth_client.get(f"/api/inventory-movements?product_id={pid}").json()
+    assert history["total"] == 6
+    assert any(
+        row["product_packaging_id"] is None and row["packing_qty_snapshot"] == 12
+        for row in history["items"]
+    )
+
+
+def test_movements_beijing_timezone_date_filter_and_original_code_search(
+    auth_client: TestClient,
+    db_session,
+) -> None:
+    prod = _create_product(auth_client, original_code="OLD-TZ-99")
+    pid = prod["id"]
+    pack_id = prod["packagings"][0]["id"]
+
+    # Insert two movements straddling UTC midnight / Beijing 08:00 and Beijing midnight:
+    # 1) 2026-12-03 15:30:00 UTC == 2026-12-03 23:30:00 Beijing
+    # 2) 2026-12-03 16:30:00 UTC == 2026-12-04 00:30:00 Beijing
+    m_dec3 = InventoryMovement(
+        product_id=pid,
+        product_packaging_id=pack_id,
+        warehouse_id=prod["warehouse_id"],
+        movement_type="IN",
+        quantity=1,
+        before_carton_count=0,
+        after_carton_count=1,
+        packing_qty_snapshot=12,
+        unit_snapshot="pcs",
+        remark="before-beijing-midnight",
+        created_at=datetime(2026, 12, 3, 15, 30, 0),
+    )
+    m_dec4 = InventoryMovement(
+        product_id=pid,
+        product_packaging_id=pack_id,
+        warehouse_id=prod["warehouse_id"],
+        movement_type="IN",
+        quantity=2,
+        before_carton_count=1,
+        after_carton_count=3,
+        packing_qty_snapshot=12,
+        unit_snapshot="pcs",
+        remark="after-beijing-midnight",
+        created_at=datetime(2026, 12, 3, 16, 30, 0),
+    )
+    db_session.add_all([m_dec3, m_dec4])
+    db_session.commit()
+
+    # Filtering 2026-12-04 in Beijing time must include 16:30Z and exclude 15:30Z
+    dec4_res = auth_client.get(
+        "/api/inventory-movements?start_date=2026-12-04&end_date=2026-12-04"
+    ).json()
+    assert dec4_res["total"] == 1
+    assert dec4_res["items"][0]["remark"] == "after-beijing-midnight"
+
+    dec3_res = auth_client.get(
+        "/api/inventory-movements?start_date=2026-12-03&end_date=2026-12-03"
+    ).json()
+    assert dec3_res["total"] == 1
+    assert dec3_res["items"][0]["remark"] == "before-beijing-midnight"
+
+    # Search by original_product_code
+    by_orig = auth_client.get("/api/inventory-movements?search=TZ-99").json()
+    assert by_orig["total"] == 2
+    assert by_orig["items"][0]["original_product_code"] == "OLD-TZ-99"

@@ -1,0 +1,376 @@
+"""Transactional stock movement, adjustment, batch outbound, and movement query rules."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Literal
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from app.database import begin_write_transaction
+from app.errors import DomainError
+from app.models import InventoryMovement, Product, ProductPackaging
+from app.schemas import (
+    BatchStockOutCommitRead,
+    BatchStockOutCommitRequest,
+    BatchStockOutPackagingRead,
+    BatchStockOutPreviewRead,
+    BatchStockOutProductRead,
+    InventoryMovementListRead,
+    StockAdjustmentCreate,
+    StockMovementCreate,
+)
+from app.services.product_codes import BEIJING
+
+
+MovementDirection = Literal["IN", "OUT"]
+
+
+def create_stock_movement(
+    db: Session,
+    *,
+    product_id: int,
+    direction: MovementDirection,
+    payload: StockMovementCreate,
+) -> InventoryMovement:
+    """Apply one IN or OUT stock movement atomically and persist the movement log."""
+    begin_write_transaction(db)
+    try:
+        product = db.scalar(
+            select(Product)
+            .options(selectinload(Product.packagings))
+            .where(Product.id == product_id)
+        )
+        if product is None:
+            raise DomainError("商品不存在。", status_code=404)
+        if not product.is_active:
+            raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
+        packaging = _resolve_packaging(db, product, direction, payload)
+        movement = _apply_packaging_movement(
+            db,
+            product=product,
+            packaging=packaging,
+            direction=direction,
+            quantity=payload.quantity,
+            remark=payload.remark,
+        )
+        movement_id = movement.id
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise DomainError("库存操作未能保存，请重试。", status_code=409) from error
+    except Exception:
+        db.rollback()
+        raise
+
+    return _reload_movement(db, movement_id)
+
+
+def create_stock_adjustment(
+    db: Session,
+    *,
+    product_id: int,
+    payload: StockAdjustmentCreate,
+) -> InventoryMovement:
+    """Set one packaging to the counted stock and record the delta."""
+    begin_write_transaction(db)
+    try:
+        product = db.scalar(
+            select(Product)
+            .options(selectinload(Product.packagings))
+            .where(Product.id == product_id)
+        )
+        if product is None:
+            raise DomainError("商品不存在。", status_code=404)
+
+        packaging = next(
+            (row for row in product.packagings if row.id == payload.product_packaging_id),
+            None,
+        )
+        if packaging is None:
+            raise DomainError("product_packaging_id 不属于该商品。", status_code=422)
+
+        before = packaging.carton_count
+        after = payload.actual_carton_count
+        if before == after:
+            raise DomainError("实际库存与当前库存一致，无需调整。", status_code=409)
+
+        packaging.carton_count = after
+        movement = InventoryMovement(
+            product_id=product.id,
+            product_packaging_id=packaging.id,
+            warehouse_id=product.warehouse_id,
+            movement_type="ADJUST",
+            quantity=abs(after - before),
+            before_carton_count=before,
+            after_carton_count=after,
+            packing_qty_snapshot=packaging.packing_qty,
+            unit_snapshot=product.unit,
+            remark=payload.remark,
+        )
+        db.add(movement)
+        db.flush()
+        movement_id = movement.id
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise DomainError("库存操作未能保存，请重试。", status_code=409) from error
+    except Exception:
+        db.rollback()
+        raise
+
+    return _reload_movement(db, movement_id)
+
+
+def get_batch_stock_out_preview(
+    db: Session,
+    *,
+    product_ids: list[int],
+) -> BatchStockOutPreviewRead:
+    products = db.scalars(
+        select(Product)
+        .options(
+            selectinload(Product.packagings),
+            selectinload(Product.warehouse),
+        )
+        .where(Product.id.in_(product_ids))
+    ).all()
+    products_by_id = {product.id: product for product in products}
+    missing = [pid for pid in product_ids if pid not in products_by_id]
+    if missing:
+        raise DomainError("所选商品已不存在，请返回商品库存后重新选择。", status_code=404)
+
+    return BatchStockOutPreviewRead(
+        products=[
+            BatchStockOutProductRead(
+                product_id=product.id,
+                product_code=product.product_code,
+                is_active=product.is_active,
+                image_path=product.image_path,
+                size=product.size,
+                unit=product.unit,
+                warehouse_id=product.warehouse_id,
+                warehouse_name=product.warehouse_name,
+                packagings=[
+                    BatchStockOutPackagingRead(
+                        id=packaging.id,
+                        packing_qty=packaging.packing_qty,
+                        carton_count=packaging.carton_count,
+                        sort_order=packaging.sort_order,
+                    )
+                    for packaging in product.packagings
+                ],
+            )
+            for product in (products_by_id[pid] for pid in product_ids)
+        ]
+    )
+
+
+def commit_batch_stock_out(
+    db: Session,
+    *,
+    payload: BatchStockOutCommitRequest,
+) -> BatchStockOutCommitRead:
+    """Apply every batch outbound line under one database write transaction."""
+    begin_write_transaction(db)
+    try:
+        product_ids = list(dict.fromkeys(item.product_id for item in payload.items))
+        products = db.scalars(
+            select(Product)
+            .options(selectinload(Product.packagings))
+            .where(Product.id.in_(product_ids))
+        ).all()
+        products_by_id = {product.id: product for product in products}
+        missing = [pid for pid in product_ids if pid not in products_by_id]
+        if missing:
+            raise DomainError("所选商品已不存在，请返回商品库存后重新选择。", status_code=404)
+
+        movements: list[InventoryMovement] = []
+        for item in payload.items:
+            product = products_by_id[item.product_id]
+            packaging = next(
+                (row for row in product.packagings if row.id == item.product_packaging_id),
+                None,
+            )
+            if packaging is None:
+                raise DomainError("包装规格已变化，请刷新工作台后重试。", status_code=409)
+            movements.append(
+                _apply_packaging_movement(
+                    db,
+                    product=product,
+                    packaging=packaging,
+                    direction="OUT",
+                    quantity=item.quantity,
+                    remark=payload.remark,
+                )
+            )
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise DomainError("库存已发生变化，批量出库未执行，请刷新工作台后重试。", status_code=409) from error
+    except Exception:
+        db.rollback()
+        raise
+
+    return BatchStockOutCommitRead(
+        movement_count=len(movements),
+        total_cartons=sum(movement.quantity for movement in movements),
+    )
+
+
+def list_inventory_movements(
+    db: Session,
+    *,
+    page: int = 1,
+    page_size: int = 20,
+    product_id: int | None = None,
+    product_packaging_id: int | None = None,
+    movement_type: Literal["IN", "OUT", "ADJUST"] | None = None,
+    search: str | None = None,
+    warehouse_id: int | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> InventoryMovementListRead:
+    filters = []
+    if product_id is not None:
+        filters.append(InventoryMovement.product_id == product_id)
+    if product_packaging_id is not None:
+        filters.append(InventoryMovement.product_packaging_id == product_packaging_id)
+    if movement_type is not None:
+        filters.append(InventoryMovement.movement_type == movement_type)
+    if search is not None and search.strip():
+        pattern = f"%{search.strip()}%"
+        filters.append(
+            InventoryMovement.product.has(
+                or_(
+                    Product.product_code.ilike(pattern),
+                    Product.original_product_code.ilike(pattern),
+                )
+            )
+        )
+    if warehouse_id is not None:
+        filters.append(InventoryMovement.warehouse_id == warehouse_id)
+    if start_date is not None:
+        start_utc = (
+            datetime.combine(start_date, time.min, tzinfo=BEIJING)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+        )
+        filters.append(InventoryMovement.created_at >= start_utc)
+    if end_date is not None:
+        end_utc = (
+            datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=BEIJING)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+        )
+        filters.append(InventoryMovement.created_at < end_utc)
+
+    statement = select(InventoryMovement).options(
+        joinedload(InventoryMovement.product),
+        joinedload(InventoryMovement.warehouse),
+    )
+    count_statement = select(func.count(InventoryMovement.id))
+    if filters:
+        statement = statement.where(*filters)
+        count_statement = count_statement.where(*filters)
+
+    total = db.scalar(count_statement) or 0
+    items = list(
+        db.scalars(
+            statement.order_by(InventoryMovement.created_at.desc(), InventoryMovement.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    )
+    return InventoryMovementListRead(items=items, total=total, page=page, page_size=page_size)
+
+
+def _apply_packaging_movement(
+    db: Session,
+    *,
+    product: Product,
+    packaging: ProductPackaging,
+    direction: MovementDirection,
+    quantity: int,
+    remark: str | None,
+) -> InventoryMovement:
+    if not product.is_active:
+        raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
+
+    before = packaging.carton_count
+    if direction == "OUT" and quantity > before:
+        raise DomainError("出库数不能超过当前包装库存。", status_code=409)
+
+    after = before + quantity if direction == "IN" else before - quantity
+    if after < 0:
+        raise DomainError("库存不能为负数。", status_code=409)
+
+    packaging.carton_count = after
+    movement = InventoryMovement(
+        product_id=product.id,
+        product_packaging_id=packaging.id,
+        warehouse_id=product.warehouse_id,
+        movement_type=direction,
+        quantity=quantity,
+        before_carton_count=before,
+        after_carton_count=after,
+        packing_qty_snapshot=packaging.packing_qty,
+        unit_snapshot=product.unit,
+        remark=remark,
+    )
+    db.add(movement)
+    db.flush()
+    return movement
+
+
+def _resolve_packaging(
+    db: Session,
+    product: Product,
+    direction: MovementDirection,
+    payload: StockMovementCreate,
+) -> ProductPackaging:
+    if payload.product_packaging_id is not None:
+        packaging = next(
+            (row for row in product.packagings if row.id == payload.product_packaging_id),
+            None,
+        )
+        if packaging is None:
+            raise DomainError("product_packaging_id 不属于该商品。", status_code=422)
+        return packaging
+
+    if direction == "OUT":
+        raise DomainError("出库必须选择已有包装规格。", status_code=422)
+    if payload.packing_qty is None:
+        raise DomainError("入库请选择已有包装规格或填写新的装箱数。", status_code=422)
+
+    existing = next(
+        (row for row in product.packagings if row.packing_qty == payload.packing_qty),
+        None,
+    )
+    if existing is not None:
+        return existing
+
+    packaging = ProductPackaging(
+        product_id=product.id,
+        packing_qty=payload.packing_qty,
+        carton_count=0,
+        sort_order=max((row.sort_order for row in product.packagings), default=-1) + 1,
+    )
+    db.add(packaging)
+    db.flush()
+    return packaging
+
+
+def _reload_movement(db: Session, movement_id: int) -> InventoryMovement:
+    refreshed = db.scalar(
+        select(InventoryMovement)
+        .options(
+            joinedload(InventoryMovement.product),
+            joinedload(InventoryMovement.warehouse),
+        )
+        .where(InventoryMovement.id == movement_id)
+    )
+    assert refreshed is not None
+    return refreshed
