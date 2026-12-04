@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
@@ -240,3 +241,38 @@ def test_sequential_monthly_codes_are_strictly_monotonic(auth_client: TestClient
     assert len(set(codes)) == 3
     prefix = codes[0][:4]
     assert codes == [f"{prefix}01", f"{prefix}02", f"{prefix}03"]
+
+
+def test_spa_static_hosting_and_api_404(settings_factory, tmp_path: Path) -> None:
+    from app.main import create_app
+
+    dist_dir = tmp_path / "dist"
+    assets_dir = dist_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html><body>v3-spa</body></html>", encoding="utf-8")
+    (assets_dir / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("top-secret", encoding="utf-8")
+
+    spa_app = create_app(settings_factory(static_dir=dist_dir))
+    with TestClient(spa_app) as spa_client:
+        root_res = spa_client.get("/")
+        assert root_res.status_code == 200
+        assert "v3-spa" in root_res.text
+        assert root_res.headers.get("cache-control") == "no-cache"
+
+        deep_res = spa_client.get("/products/42")
+        assert deep_res.status_code == 200
+        assert "v3-spa" in deep_res.text
+
+        asset_res = spa_client.get("/assets/app.js")
+        assert asset_res.status_code == 200
+        assert "console.log('ok')" in asset_res.text
+        assert "immutable" in (asset_res.headers.get("cache-control") or "")
+
+        api_missing = spa_client.get("/api/does-not-exist")
+        assert api_missing.status_code == 404
+        assert api_missing.json() == {"detail": "Not Found"}
+
+        traversal_res = spa_client.get("/../secret.txt")
+        assert "top-secret" not in traversal_res.text

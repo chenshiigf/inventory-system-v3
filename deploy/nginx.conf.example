@@ -1,0 +1,37 @@
+# 宿主机 Nginx 反向代理示例（Cloudflare 域名 + HTTPS -> 127.0.0.1:8102）
+# 将 inventory.example.com 与证书路径替换为实际值后放入 /etc/nginx/sites-available/
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name inventory.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name inventory.example.com;
+
+    # 若使用 Cloudflare Origin Certificate 或 Let's Encrypt，替换为实际证书路径
+    ssl_certificate     /etc/nginx/ssl/inventory.example.com.pem;
+    ssl_certificate_key /etc/nginx/ssl/inventory.example.com.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # 匹配后端单图最大 10MB 限制并留出表单余量
+    client_max_body_size 20m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8102;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_connect_timeout 10s;
+        proxy_read_timeout    120s;
+        proxy_send_timeout    120s;
+    }
+}

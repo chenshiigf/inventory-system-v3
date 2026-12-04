@@ -6,9 +6,9 @@ from contextlib import asynccontextmanager
 import asyncio
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.auth import LoginRateLimiter
 from app.config import Settings
@@ -99,6 +99,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(images_router)
     application.include_router(products_router)
     application.include_router(inventory_movements_router)
+
+    static_dir = resolved_settings.static_dir
+    if static_dir is not None and (static_dir / "index.html").is_file():
+        static_root = static_dir.resolve()
+        index_html = static_root / "index.html"
+
+        @application.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> FileResponse:
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            relative = full_path.lstrip("/")
+            if relative:
+                candidate = (static_root / relative).resolve()
+                if candidate.is_relative_to(static_root) and candidate.is_file():
+                    headers = (
+                        {"Cache-Control": "public, max-age=31536000, immutable"}
+                        if relative.startswith("assets/")
+                        else None
+                    )
+                    return FileResponse(candidate, headers=headers)
+            return FileResponse(index_html, headers={"Cache-Control": "no-cache"})
+
     return application
 
 

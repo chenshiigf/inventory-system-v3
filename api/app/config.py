@@ -72,6 +72,7 @@ class Settings:
     backup_weekly_weekday: int = 6
     backup_weekly_hour: int = 4
     backup_weekly_minute: int = 0
+    static_dir: Path | None = None
 
     def __post_init__(self) -> None:
         resolved_data_dir = Path(self.data_dir).expanduser().resolve()
@@ -81,6 +82,12 @@ class Settings:
                 self,
                 "database_url",
                 f"sqlite:///{(resolved_data_dir / 'inventory.db').as_posix()}",
+            )
+        if self.static_dir is not None:
+            object.__setattr__(
+                self,
+                "static_dir",
+                Path(self.static_dir).expanduser().resolve(),
             )
 
     @property
@@ -108,6 +115,12 @@ class Settings:
             os.getenv("QUOTE_OVERSEAS_TITLE", "").strip()
             or "XINMAO HOME CRAFTS — WHOLESALE QUOTATION"
         )
+        static_env = os.getenv("STATIC_DIR", "").strip()
+        if static_env:
+            static_dir: Path | None = Path(static_env).expanduser().resolve()
+        else:
+            default_static = (API_DIR.parent / "web" / "dist").resolve()
+            static_dir = default_static if (default_static / "index.html").is_file() else None
         return cls(
             data_dir=data_dir,
             database_url=_default_database_url(data_dir),
@@ -145,4 +158,5 @@ class Settings:
             backup_weekly_minute=_parse_int(
                 os.getenv("BACKUP_WEEKLY_MINUTE"), default=0, minimum=0, maximum=59
             ),
+            static_dir=static_dir,
         )

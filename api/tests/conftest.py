@@ -54,6 +54,7 @@ def settings_factory(tmp_path: Path):
             login_rate_limit_window_seconds=900,
             quote_overseas_title="XINMAO HOME CRAFTS — WHOLESALE QUOTATION",
             backup_enabled=False,
+            static_dir=None,
         )
         defaults.update(overrides)
         return Settings(**defaults)
