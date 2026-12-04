@@ -1,0 +1,68 @@
+"""FastAPI application factory for Inventory System v3."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.auth import LoginRateLimiter
+from app.config import Settings
+from app.database import create_db_engine, create_session_factory
+from app.errors import DomainError
+from app.routers.auth import router as auth_router
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    resolved_settings = settings or Settings.from_env()
+    for directory in (
+        resolved_settings.data_dir,
+        resolved_settings.uploads_dir,
+        resolved_settings.product_images_dir,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    engine = create_db_engine(resolved_settings.database_url)
+    session_factory = create_session_factory(engine)
+    rate_limiter = LoginRateLimiter(
+        max_attempts=resolved_settings.login_rate_limit_max,
+        window_seconds=resolved_settings.login_rate_limit_window_seconds,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            engine.dispose()
+
+    application = FastAPI(title="Inventory System v3 API", version="3.0.0", lifespan=lifespan)
+    application.state.settings = resolved_settings
+    application.state.engine = engine
+    application.state.session_factory = session_factory
+    application.state.login_rate_limiter = rate_limiter
+
+    if resolved_settings.cors_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(resolved_settings.cors_origins),
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=["Content-Type"],
+        )
+
+    @application.exception_handler(DomainError)
+    async def _domain_error_handler(_request: Request, exc: DomainError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+    @application.get("/api/health", tags=["health"])
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    application.include_router(auth_router)
+    return application
+
+
+app = create_app()
