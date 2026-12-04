@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.pytest-tmp/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+.env
+.env.local
+web/node_modules/
+web/dist/
+.DS_Store
