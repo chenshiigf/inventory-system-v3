@@ -124,13 +124,13 @@ export default function MovementsPage() {
     {
       title: "主图",
       key: "image",
-      width: 96,
+      width: 140,
       render: (_v, row) => (
         <ProductImageThumb
           imagePath={row.image_path}
           alt={row.product_code ?? `商品 ${row.product_id}`}
-          width={80}
-          height={60}
+          width={120}
+          height={90}
         />
       ),
     },
@@ -316,7 +316,7 @@ export default function MovementsPage() {
           columns={columns}
           dataSource={items}
           loading={loading}
-          scroll={{ x: 980 }}
+          scroll={{ x: 1060 }}
           pagination={{
             current: filters.page,
             pageSize: filters.pageSize,

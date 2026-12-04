@@ -1,5 +1,4 @@
 import {
-  CheckSquareOutlined,
   DownloadOutlined,
   EditOutlined,
   ExportOutlined,
@@ -106,9 +105,9 @@ export default function ProductsPage() {
   const [pageDrafts, setPageDrafts] = useState<ProductPageDrafts>({});
   const [savingPageEdit, setSavingPageEdit] = useState(false);
 
-  // Cross-page batch selection state (capped at 100)
-  const [batchMode, setBatchMode] = useState(false);
+  // Cross-page batch selection state (capped at 100); selecting any row opens batch bar
   const [selectedMap, setSelectedMap] = useState<Map<number, SelectedBatchMeta>>(new Map());
+  const batchActive = selectedMap.size > 0;
   const [batchStockOutOpen, setBatchStockOutOpen] = useState(false);
   const [batchCategoryOpen, setBatchCategoryOpen] = useState(false);
   const [batchCategoryLoading, setBatchCategoryLoading] = useState(false);
@@ -385,6 +384,10 @@ export default function ProductsPage() {
     selectedMetas.length > 0 && selectedMetas.every((item) => !item.isActive);
   const allSelectedActive =
     selectedMetas.length > 0 && selectedMetas.every((item) => item.isActive);
+  const currentPageAllSelected =
+    products.length > 0 && products.every((product) => selectedMap.has(product.id));
+  const currentPageSomeSelected =
+    products.some((product) => selectedMap.has(product.id)) && !currentPageAllSelected;
 
   function toggleRowSelection(product: Product, checked: boolean) {
     setSelectedMap((prev) => {
@@ -482,26 +485,35 @@ export default function ProductsPage() {
   }
 
   const columns: ColumnsType<Product> = [
-    ...(batchMode
-      ? [
-          {
-            title: "选择",
-            key: "select",
-            width: 46,
-            fixed: "left" as const,
-            render: (_v: unknown, record: Product) => (
-              <Checkbox
-                checked={selectedMap.has(record.id)}
-                onChange={(e) => toggleRowSelection(record, e.target.checked)}
-              />
-            ),
-          },
-        ]
-      : []),
+    {
+      title: (
+        <Checkbox
+          checked={currentPageAllSelected}
+          indeterminate={currentPageSomeSelected}
+          disabled={pageEditMode || products.length === 0}
+          aria-label="全选本页"
+          onChange={(e) =>
+            e.target.checked ? selectAllCurrentPage() : deselectCurrentPage()
+          }
+        />
+      ),
+      key: "select",
+      width: 48,
+      align: "center",
+      fixed: "left",
+      render: (_v, record) => (
+        <Checkbox
+          checked={selectedMap.has(record.id)}
+          disabled={pageEditMode}
+          aria-label={`选择商品 ${record.product_code ?? record.id}`}
+          onChange={(e) => toggleRowSelection(record, e.target.checked)}
+        />
+      ),
+    },
     {
       title: "商品编号",
       key: "code",
-      width: 108,
+      width: 114,
       render: (_v, record) => (
         <div className="code-cell">
           <Space size={4}>
@@ -529,13 +541,13 @@ export default function ProductsPage() {
     {
       title: "商品图片",
       key: "image",
-      width: 96,
+      width: 140,
       render: (_v, record) => (
         <ProductImageThumb
           imagePath={record.image_path}
           alt={record.product_code ?? `#${record.id}`}
-          width={80}
-          height={60}
+          width={120}
+          height={90}
         />
       ),
     },
@@ -543,7 +555,7 @@ export default function ProductsPage() {
       title: "箱数",
       dataIndex: "total_carton_count",
       key: "total_carton_count",
-      width: 88,
+      width: 96,
       align: "right",
       render: (val: number, record) => {
         const text = (
@@ -582,7 +594,7 @@ export default function ProductsPage() {
     {
       title: "尺寸",
       key: "size",
-      width: 128,
+      width: 140,
       ellipsis: true,
       render: (_v, record) =>
         pageEditMode ? (
@@ -603,7 +615,7 @@ export default function ProductsPage() {
     {
       title: "装箱数",
       key: "packagings",
-      width: pageEditMode ? 114 : 86,
+      width: pageEditMode ? 118 : 92,
       render: (_v, record) => {
         if (pageEditMode) {
           return (
@@ -654,13 +666,13 @@ export default function ProductsPage() {
     {
       title: "单位",
       key: "unit",
-      width: 64,
+      width: 70,
       render: (_v, record) =>
         pageEditMode ? (
           <Select
             allowClear
             size="small"
-            style={{ width: 60 }}
+            style={{ width: 64 }}
             value={
               pageDrafts[record.id]?.unit !== undefined
                 ? pageDrafts[record.id]?.unit ?? undefined
@@ -679,13 +691,13 @@ export default function ProductsPage() {
     {
       title: "单价",
       key: "price",
-      width: 88,
+      width: 96,
       align: "right",
       render: (_v, record) =>
         pageEditMode ? (
           <Input
             size="small"
-            style={{ width: 78 }}
+            style={{ width: 80 }}
             value={
               pageDrafts[record.id]?.price !== undefined
                 ? pageDrafts[record.id]?.price
@@ -717,7 +729,7 @@ export default function ProductsPage() {
         ) : (
           <ProductRemarkEditor
             product={record}
-            disabled={batchMode || savingPageEdit}
+            disabled={batchActive || savingPageEdit}
             onSave={handleQuickRemarkSave}
           />
         ),
@@ -725,7 +737,7 @@ export default function ProductsPage() {
     {
       title: "操作",
       key: "actions",
-      width: 136,
+      width: 144,
       fixed: "right",
       render: (_v, record) => {
         const moreItems: MenuProps["items"] = [
@@ -763,7 +775,7 @@ export default function ProductsPage() {
             <Button
               type="link"
               size="small"
-              disabled={pageEditMode || batchMode || !record.is_active}
+              disabled={pageEditMode || batchActive || !record.is_active}
               onClick={() => setMovementModal({ open: true, mode: "IN", product: record })}
             >
               入库
@@ -771,12 +783,12 @@ export default function ProductsPage() {
             <Button
               type="link"
               size="small"
-              disabled={pageEditMode || batchMode || !record.is_active}
+              disabled={pageEditMode || batchActive || !record.is_active}
               onClick={() => setMovementModal({ open: true, mode: "OUT", product: record })}
             >
               出库
             </Button>
-            <Dropdown menu={{ items: moreItems }} disabled={pageEditMode || batchMode}>
+            <Dropdown menu={{ items: moreItems }} disabled={pageEditMode || batchActive}>
               <Button type="text" size="small" icon={<MoreOutlined />} aria-label="更多操作" />
             </Dropdown>
           </Space>
@@ -797,7 +809,7 @@ export default function ProductsPage() {
             <>
               <Button
                 icon={<EditOutlined />}
-                disabled={batchMode || products.length === 0}
+                disabled={batchActive || products.length === 0}
                 onClick={() => {
                   setPageEditMode(true);
                   setPageDrafts({});
@@ -806,19 +818,9 @@ export default function ProductsPage() {
                 本页批量编辑
               </Button>
               <Button
-                icon={<CheckSquareOutlined />}
-                type={batchMode ? "primary" : "default"}
-                onClick={() => {
-                  setBatchMode((prev) => !prev);
-                  setSelectedMap(new Map());
-                }}
-              >
-                {batchMode ? "退出批量选择" : "批量操作"}
-              </Button>
-              <Button
                 type="primary"
                 icon={<PlusOutlined />}
-                disabled={batchMode}
+                disabled={batchActive}
                 onClick={() => setEditorState({ open: true, product: null })}
               >
                 新增商品
@@ -918,7 +920,7 @@ export default function ProductsPage() {
         </Button>
       </div>
 
-      {batchMode && (
+      {batchActive && (
         <div className="batch-action-bar">
           <div className="batch-action-row">
             <div className="batch-action-group">
@@ -1014,7 +1016,7 @@ export default function ProductsPage() {
           dataSource={products}
           loading={loading}
           sticky
-          scroll={{ x: 960 }}
+          scroll={{ x: 1120 }}
           pagination={{
             current: listState.page,
             pageSize: listState.pageSize,
