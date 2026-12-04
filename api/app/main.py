@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
+import logging
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,6 +21,9 @@ from app.routers.images import router as images_router
 from app.routers.inventory_movements import router as inventory_movements_router
 from app.routers.products import router as products_router
 from app.routers.warehouses import router as warehouses_router
+from app.services.backup import run_scheduled_maintenance_once
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -27,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved_settings.data_dir,
         resolved_settings.uploads_dir,
         resolved_settings.product_images_dir,
+        resolved_settings.backups_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -39,9 +45,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        maintenance_task: asyncio.Task[None] | None = None
+        if resolved_settings.backup_enabled:
+
+            async def _maintenance_loop() -> None:
+                while True:
+                    try:
+                        await asyncio.to_thread(
+                            run_scheduled_maintenance_once,
+                            resolved_settings,
+                            session_factory,
+                        )
+                    except Exception:
+                        logger.exception("Scheduled backup maintenance iteration failed")
+                    await asyncio.sleep(60)
+
+            maintenance_task = asyncio.create_task(_maintenance_loop())
         try:
             yield
         finally:
+            if maintenance_task is not None:
+                maintenance_task.cancel()
+                await asyncio.gather(maintenance_task, return_exceptions=True)
             engine.dispose()
 
     application = FastAPI(title="Inventory System v3 API", version="3.0.0", lifespan=lifespan)

@@ -21,12 +21,18 @@ def _parse_bool(value: str | None, *, default: bool) -> bool:
     raise ValueError(f"Invalid boolean setting: {value!r}")
 
 
-def _parse_int(value: str | None, *, default: int, minimum: int = 1) -> int:
+def _parse_int(
+    value: str | None,
+    *,
+    default: int,
+    minimum: int = 1,
+    maximum: int | None = None,
+) -> int:
     if value is None or not value.strip():
         return default
     parsed = int(value.strip())
-    if parsed < minimum:
-        raise ValueError(f"Integer setting must be >= {minimum}, got {parsed}")
+    if parsed < minimum or (maximum is not None and parsed > maximum):
+        raise ValueError(f"Integer setting out of range [{minimum}, {maximum}]: {parsed}")
     return parsed
 
 
@@ -58,6 +64,14 @@ class Settings:
     login_rate_limit_window_seconds: int = 900
     quote_overseas_title: str = "XINMAO HOME CRAFTS — WHOLESALE QUOTATION"
     cors_origins: tuple[str, ...] = ()
+    backup_enabled: bool = True
+    backup_db_retention_days: int = 14
+    backup_full_retention_weeks: int = 8
+    backup_daily_hour: int = 3
+    backup_daily_minute: int = 30
+    backup_weekly_weekday: int = 6
+    backup_weekly_hour: int = 4
+    backup_weekly_minute: int = 0
 
     def __post_init__(self) -> None:
         resolved_data_dir = Path(self.data_dir).expanduser().resolve()
@@ -109,4 +123,26 @@ class Settings:
             ),
             quote_overseas_title=overseas_title,
             cors_origins=cors_origins,
+            backup_enabled=_parse_bool(os.getenv("BACKUP_ENABLED"), default=True),
+            backup_db_retention_days=_parse_int(
+                os.getenv("BACKUP_DB_RETENTION_DAYS"), default=14, minimum=1
+            ),
+            backup_full_retention_weeks=_parse_int(
+                os.getenv("BACKUP_FULL_RETENTION_WEEKS"), default=8, minimum=1
+            ),
+            backup_daily_hour=_parse_int(
+                os.getenv("BACKUP_DAILY_HOUR"), default=3, minimum=0, maximum=23
+            ),
+            backup_daily_minute=_parse_int(
+                os.getenv("BACKUP_DAILY_MINUTE"), default=30, minimum=0, maximum=59
+            ),
+            backup_weekly_weekday=_parse_int(
+                os.getenv("BACKUP_WEEKLY_WEEKDAY"), default=6, minimum=0, maximum=6
+            ),
+            backup_weekly_hour=_parse_int(
+                os.getenv("BACKUP_WEEKLY_HOUR"), default=4, minimum=0, maximum=23
+            ),
+            backup_weekly_minute=_parse_int(
+                os.getenv("BACKUP_WEEKLY_MINUTE"), default=0, minimum=0, maximum=59
+            ),
         )
