@@ -16,6 +16,7 @@ createRoot(document.getElementById("root")!).render(
         token: {
           colorPrimary: "#002fa7",
           borderRadius: 6,
+          fontSize: 15,
         },
       }}
     >

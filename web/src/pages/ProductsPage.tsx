@@ -16,6 +16,7 @@ import {
   Dropdown,
   Input,
   Modal,
+  Popover,
   Select,
   Space,
   Table,
@@ -40,7 +41,6 @@ import StockRangeFilter from "@/components/products/StockRangeFilter";
 import {
   buildCategoryCascaderOptions,
   findCategoryPath,
-  formatCategoryLabelMap,
 } from "@/lib/categories";
 import { formatPackagingLabel, formatPrice } from "@/lib/formatters";
 import {
@@ -252,14 +252,6 @@ export default function ProductsPage() {
     [listState, pageEditMode, hasUnsavedPageEdits, modal, setSearchParams],
   );
 
-  const warehouseMap = useMemo(
-    () => new Map(warehouses.map((w) => [w.id, w.name])),
-    [warehouses],
-  );
-  const categoryLabelMap = useMemo(
-    () => formatCategoryLabelMap(allCategories),
-    [allCategories],
-  );
   const filterCategoryOptions = useMemo(
     () => buildCategoryCascaderOptions(filterCategories),
     [filterCategories],
@@ -507,21 +499,9 @@ export default function ProductsPage() {
         ]
       : []),
     {
-      title: "图片",
-      key: "image",
-      width: 64,
-      render: (_v, record) => (
-        <ProductImageThumb
-          imagePath={record.image_path}
-          alt={record.product_code ?? `#${record.id}`}
-          size={46}
-        />
-      ),
-    },
-    {
-      title: "商品编号 / 原货号",
+      title: "商品编号",
       key: "code",
-      width: 130,
+      width: 108,
       render: (_v, record) => (
         <div className="code-cell">
           <Space size={4}>
@@ -535,38 +515,74 @@ export default function ProductsPage() {
             {!record.is_active && <Tag color="default">停用</Tag>}
           </Space>
           {record.original_product_code && (
-            <span className="code-secondary">原：{record.original_product_code}</span>
+            <span
+              className="code-secondary"
+              title={`原货号：${record.original_product_code}`}
+              style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            >
+              {record.original_product_code}
+            </span>
           )}
         </div>
       ),
     },
     {
-      title: "仓库 / 分类",
-      key: "location",
-      width: 140,
-      render: (_v, record) => {
-        const categoryText = record.category_id
-          ? categoryLabelMap.get(record.category_id) ?? "—"
-          : "未分类";
+      title: "商品图片",
+      key: "image",
+      width: 96,
+      render: (_v, record) => (
+        <ProductImageThumb
+          imagePath={record.image_path}
+          alt={record.product_code ?? `#${record.id}`}
+          width={80}
+          height={60}
+        />
+      ),
+    },
+    {
+      title: "箱数",
+      dataIndex: "total_carton_count",
+      key: "total_carton_count",
+      width: 88,
+      align: "right",
+      render: (val: number, record) => {
+        const text = (
+          <strong
+            className={record.packagings.length > 1 ? "packaging-dashed-trigger" : undefined}
+            style={val < 0 ? { color: "#cf1322" } : undefined}
+          >
+            {val} 箱
+          </strong>
+        );
+        if (record.packagings.length <= 1) {
+          return text;
+        }
         return (
-          <div className="code-cell">
-            <span>{record.warehouse_id ? warehouseMap.get(record.warehouse_id) ?? "—" : "—"}</span>
-            <Tooltip title={categoryText} mouseEnterDelay={0.3}>
-              <span
-                className="code-secondary"
-                style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-              >
-                {categoryText}
-              </span>
-            </Tooltip>
-          </div>
+          <Popover
+            title="各包装库存"
+            trigger="hover"
+            content={
+              <div style={{ display: "grid", gap: 4 }}>
+                {record.packagings.map((pkg) => (
+                  <div key={pkg.id}>
+                    {formatPackagingLabel(pkg.packing_qty, record.unit)} ×{" "}
+                    <strong style={pkg.carton_count < 0 ? { color: "#cf1322" } : undefined}>
+                      {pkg.carton_count} 箱
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            }
+          >
+            {text}
+          </Popover>
         );
       },
     },
     {
       title: "尺寸",
       key: "size",
-      width: 116,
+      width: 128,
       ellipsis: true,
       render: (_v, record) =>
         pageEditMode ? (
@@ -585,18 +601,19 @@ export default function ProductsPage() {
         ),
     },
     {
-      title: "包装规格与库存",
+      title: "装箱数",
       key: "packagings",
-      width: 184,
-      render: (_v, record) => (
-        <div className="packaging-stack">
-          {record.packagings.map((pkg) => (
-            <div key={pkg.id} className="packaging-row-chip">
-              {pageEditMode ? (
+      width: pageEditMode ? 114 : 86,
+      render: (_v, record) => {
+        if (pageEditMode) {
+          return (
+            <div className="packaging-stack">
+              {record.packagings.map((pkg, index) => (
                 <Input
+                  key={pkg.id}
                   size="small"
-                  style={{ width: 108 }}
-                  suffix="/箱"
+                  style={{ width: "100%" }}
+                  addonBefore={record.packagings.length > 1 ? index + 1 : undefined}
                   placeholder={record.packagings.length > 1 ? "必填" : "可空"}
                   value={
                     pageDrafts[record.id]?.packingQuantities?.[pkg.id] ??
@@ -604,27 +621,46 @@ export default function ProductsPage() {
                   }
                   onChange={(e) => updatePackingDraft(record.id, pkg.id, e.target.value)}
                 />
-              ) : (
-                <span>{formatPackagingLabel(pkg.packing_qty, record.unit)}</span>
-              )}
-              <Tag color={pkg.carton_count < 0 ? "error" : undefined} style={{ margin: 0 }}>
-                {pkg.carton_count} 箱
-              </Tag>
+              ))}
             </div>
-          ))}
-        </div>
-      ),
+          );
+        }
+        if (record.packagings.length === 0) {
+          return "—";
+        }
+        if (record.packagings.length === 1) {
+          return record.packagings[0].packing_qty ?? "—";
+        }
+        const summary = record.packagings.map((pkg) => pkg.packing_qty ?? "—").join(" / ");
+        return (
+          <Popover
+            title="包装规格"
+            trigger="hover"
+            content={
+              <div style={{ display: "grid", gap: 4 }}>
+                {record.packagings.map((pkg) => (
+                  <div key={pkg.id}>
+                    {formatPackagingLabel(pkg.packing_qty, record.unit)} × {pkg.carton_count} 箱
+                  </div>
+                ))}
+              </div>
+            }
+          >
+            <span className="packaging-dashed-trigger">{summary}</span>
+          </Popover>
+        );
+      },
     },
     {
       title: "单位",
       key: "unit",
-      width: 66,
+      width: 64,
       render: (_v, record) =>
         pageEditMode ? (
           <Select
             allowClear
             size="small"
-            style={{ width: 62 }}
+            style={{ width: 60 }}
             value={
               pageDrafts[record.id]?.unit !== undefined
                 ? pageDrafts[record.id]?.unit ?? undefined
@@ -643,13 +679,13 @@ export default function ProductsPage() {
     {
       title: "单价",
       key: "price",
-      width: 84,
+      width: 88,
       align: "right",
       render: (_v, record) =>
         pageEditMode ? (
           <Input
             size="small"
-            style={{ width: 76 }}
+            style={{ width: 78 }}
             value={
               pageDrafts[record.id]?.price !== undefined
                 ? pageDrafts[record.id]?.price
@@ -664,19 +700,8 @@ export default function ProductsPage() {
         ),
     },
     {
-      title: "总库存",
-      dataIndex: "total_carton_count",
-      key: "total_carton_count",
-      width: 86,
-      align: "right",
-      render: (val: number) => (
-        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
-      ),
-    },
-    {
       title: "备注",
       key: "remark",
-      width: 156,
       render: (_v, record) =>
         pageEditMode ? (
           <Input
@@ -700,7 +725,7 @@ export default function ProductsPage() {
     {
       title: "操作",
       key: "actions",
-      width: 140,
+      width: 136,
       fixed: "right",
       render: (_v, record) => {
         const moreItems: MenuProps["items"] = [
@@ -984,11 +1009,12 @@ export default function ProductsPage() {
       <div className="panel-card">
         <Table
           rowKey="id"
+          className="inventory-compact-table"
           columns={columns}
           dataSource={products}
           loading={loading}
           sticky
-          scroll={{ x: 1120 }}
+          scroll={{ x: 960 }}
           pagination={{
             current: listState.page,
             pageSize: listState.pageSize,

@@ -6,9 +6,11 @@ import {
   HomeOutlined,
   InboxOutlined,
   LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Button, Layout, Menu } from "antd";
+import { Button, Layout, Menu, Tooltip } from "antd";
 import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
@@ -57,17 +59,29 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         width={216}
         collapsedWidth={68}
         collapsible
+        trigger={null}
         collapsed={collapsed}
-        onCollapse={setCollapsed}
       >
-        <div className="brand-lockup">
-          <span className="brand-mark" aria-hidden="true">
-            <InboxOutlined />
-          </span>
-          <div className="brand-copy">
-            <strong>库存系统 v3</strong>
-            <span>进销存工作台</span>
+        <div className="sidebar-header">
+          <div className="brand-lockup">
+            <span className="brand-mark" aria-hidden="true">
+              <InboxOutlined />
+            </span>
+            <div className="brand-copy">
+              <strong>库存系统 v3</strong>
+              <span>进销存工作台</span>
+            </div>
           </div>
+          <Tooltip title={collapsed ? "展开侧边栏" : "收起侧边栏"} placement="right">
+            <Button
+              type="text"
+              size="small"
+              className="sidebar-collapse-btn"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed((prev) => !prev)}
+              aria-label={collapsed ? "展开侧边栏" : "收起侧边栏"}
+            />
+          </Tooltip>
         </div>
 
         <Menu
@@ -78,21 +92,23 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           style={{ flex: 1 }}
         />
 
-        <div className="sidebar-footer">
+        <div className="sidebar-user-card">
           {!collapsed && (
             <span className="sidebar-username" title={username ?? ""}>
               <UserOutlined /> {username}
             </span>
           )}
-          <Button
-            type="text"
-            size="small"
-            icon={<LogoutOutlined />}
-            onClick={() => void logout()}
-            title="退出登录"
-          >
-            {collapsed ? "" : "退出"}
-          </Button>
+          <Tooltip title={collapsed ? `${username ?? ""} · 退出登录` : "退出登录"} placement="right">
+            <Button
+              type="text"
+              size="small"
+              icon={<LogoutOutlined />}
+              onClick={() => void logout()}
+              aria-label="退出登录"
+            >
+              {collapsed ? "" : "退出"}
+            </Button>
+          </Tooltip>
         </div>
       </Sider>
 

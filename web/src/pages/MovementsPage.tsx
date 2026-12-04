@@ -124,12 +124,13 @@ export default function MovementsPage() {
     {
       title: "主图",
       key: "image",
-      width: 64,
+      width: 96,
       render: (_v, row) => (
         <ProductImageThumb
           imagePath={row.image_path}
           alt={row.product_code ?? `商品 ${row.product_id}`}
-          size={42}
+          width={80}
+          height={60}
         />
       ),
     },
@@ -311,10 +312,11 @@ export default function MovementsPage() {
       <div className="panel-card">
         <Table
           rowKey="id"
+          className="inventory-compact-table"
           columns={columns}
           dataSource={items}
           loading={loading}
-          scroll={{ x: 960 }}
+          scroll={{ x: 980 }}
           pagination={{
             current: filters.page,
             pageSize: filters.pageSize,
