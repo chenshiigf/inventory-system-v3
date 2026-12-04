@@ -8,18 +8,20 @@ import {
 } from "@ant-design/icons";
 import { Alert, App, Button, Card, Descriptions, Space, Spin, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import ProductEditorModal from "@/components/products/ProductEditorModal";
 import StockAdjustModal from "@/components/products/StockAdjustModal";
 import StockMovementModal from "@/components/products/StockMovementModal";
+import { formatCategoryLabelMap } from "@/lib/categories";
 import {
   formatBeijingTime,
   formatMovementQuantity,
   formatPackagingLabel,
   formatPrice,
+  getMovementDelta,
   getMovementLabel,
 } from "@/lib/formatters";
 import { getSafeReturnTo } from "@/lib/productListState";
@@ -104,16 +106,31 @@ export default function ProductDetailPage() {
     });
   }
 
+  const fullCategoryLabel = useMemo(() => {
+    if (!detail?.category_id) {
+      return "未分类";
+    }
+    return formatCategoryLabelMap(categories).get(detail.category_id) ?? detail.category_name ?? "未分类";
+  }, [categories, detail]);
+
   const packagingColumns: ColumnsType<ProductPackaging> = [
     {
       title: "包装规格",
       key: "packing_qty",
+      width: 220,
       render: (_v, row) => formatPackagingLabel(row.packing_qty, detail?.unit ?? null),
+    },
+    {
+      title: "单位",
+      key: "unit",
+      width: 100,
+      render: () => detail?.unit ?? "—",
     },
     {
       title: "当前库存",
       dataIndex: "carton_count",
       key: "carton_count",
+      width: 140,
       align: "right",
       render: (val: number) => (
         <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
@@ -143,21 +160,36 @@ export default function ProductDetailPage() {
     {
       title: "包装",
       key: "packing",
-      width: 120,
+      width: 130,
       render: (_v, row) => formatPackagingLabel(row.packing_qty_snapshot, row.unit_snapshot),
     },
     {
-      title: "变动",
+      title: "变动箱数",
       key: "delta",
-      width: 90,
+      width: 100,
       align: "right",
-      render: (_v, row) => formatMovementQuantity(row),
+      render: (_v, row) => {
+        const delta = getMovementDelta(row);
+        return (
+          <strong style={{ color: delta > 0 ? "#1c8555" : delta < 0 ? "#cf1322" : undefined }}>
+            {formatMovementQuantity(row)}
+          </strong>
+        );
+      },
     },
     {
-      title: "变化",
+      title: "库存变化",
       key: "before_after",
-      width: 110,
-      render: (_v, row) => `${row.before_carton_count} → ${row.after_carton_count}`,
+      width: 128,
+      align: "center",
+      render: (_v, row) => (
+        <span style={{ whiteSpace: "nowrap" }}>
+          {row.before_carton_count} →{" "}
+          <span style={row.after_carton_count < 0 ? { color: "#cf1322", fontWeight: 600 } : undefined}>
+            {row.after_carton_count}
+          </span>
+        </span>
+      ),
     },
     {
       title: "备注",
@@ -249,7 +281,7 @@ export default function ProductDetailPage() {
               {detail.warehouse_name ?? "—"}
             </Descriptions.Item>
             <Descriptions.Item label="所属分类">
-              {detail.category_name ?? "未分类"}
+              {fullCategoryLabel}
             </Descriptions.Item>
             <Descriptions.Item label="尺寸">{detail.size || "—"}</Descriptions.Item>
             <Descriptions.Item label="单位">{detail.unit ?? "—"}</Descriptions.Item>
@@ -276,6 +308,7 @@ export default function ProductDetailPage() {
         <Card title="包装规格库存明细" size="small">
           <Table
             rowKey="id"
+            style={{ maxWidth: 520 }}
             columns={packagingColumns}
             dataSource={detail.packagings}
             pagination={false}

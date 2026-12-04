@@ -9,6 +9,7 @@ import {
   formatBeijingTime,
   formatMovementQuantity,
   formatPackagingLabel,
+  getMovementDelta,
   getMovementLabel,
 } from "@/lib/formatters";
 import type { InventoryMovement, MovementType, Warehouse } from "@/types/inventory";
@@ -117,25 +118,25 @@ export default function MovementsPage() {
       title: "时间（北京时间）",
       dataIndex: "created_at",
       key: "created_at",
-      width: 155,
+      width: 144,
       render: (val: string) => formatBeijingTime(val),
     },
     {
       title: "主图",
       key: "image",
-      width: 72,
+      width: 64,
       render: (_v, row) => (
         <ProductImageThumb
           imagePath={row.image_path}
           alt={row.product_code ?? `商品 ${row.product_id}`}
-          size={44}
+          size={42}
         />
       ),
     },
     {
       title: "商品编号 / 原货号",
       key: "product",
-      width: 170,
+      width: 136,
       render: (_v, row) => (
         <div className="code-cell">
           <Link to={`/products/${row.product_id}`} className="code-primary">
@@ -151,14 +152,14 @@ export default function MovementsPage() {
       title: "仓库",
       dataIndex: "warehouse_name",
       key: "warehouse_name",
-      width: 120,
+      width: 92,
       render: (val: string | null) => val ?? "—",
     },
     {
       title: "类型",
       dataIndex: "movement_type",
       key: "movement_type",
-      width: 100,
+      width: 84,
       render: (val: MovementType) => (
         <Tag color={movementTagColor(val)}>{getMovementLabel(val)}</Tag>
       ),
@@ -166,22 +167,37 @@ export default function MovementsPage() {
     {
       title: "包装规格快照",
       key: "packaging",
-      width: 140,
+      width: 120,
       render: (_v, row) => formatPackagingLabel(row.packing_qty_snapshot, row.unit_snapshot),
     },
     {
       title: "变动箱数",
       key: "delta",
-      width: 110,
+      width: 92,
       align: "right",
-      render: (_v, row) => <strong>{formatMovementQuantity(row)}</strong>,
+      render: (_v, row) => {
+        const delta = getMovementDelta(row);
+        return (
+          <strong style={{ color: delta > 0 ? "#1c8555" : delta < 0 ? "#cf1322" : undefined }}>
+            {formatMovementQuantity(row)}
+          </strong>
+        );
+      },
     },
     {
       title: "库存变化",
       key: "before_after",
-      width: 130,
+      width: 148,
       align: "center",
-      render: (_v, row) => `${row.before_carton_count} → ${row.after_carton_count} 箱`,
+      render: (_v, row) => (
+        <span style={{ whiteSpace: "nowrap" }}>
+          {row.before_carton_count} →{" "}
+          <span style={row.after_carton_count < 0 ? { color: "#cf1322", fontWeight: 600 } : undefined}>
+            {row.after_carton_count}
+          </span>{" "}
+          箱
+        </span>
+      ),
     },
     {
       title: "备注",
@@ -235,7 +251,8 @@ export default function MovementsPage() {
           <Input
             type="date"
             aria-label="开始日期"
-            style={{ width: 150 }}
+            className="movement-date-input"
+            style={{ width: 146 }}
             value={filters.startDate}
             onChange={(e) => updateParams({ start_date: e.target.value || null, page: 1 })}
           />
@@ -243,7 +260,8 @@ export default function MovementsPage() {
           <Input
             type="date"
             aria-label="结束日期"
-            style={{ width: 150 }}
+            className="movement-date-input"
+            style={{ width: 146 }}
             value={filters.endDate}
             onChange={(e) => updateParams({ end_date: e.target.value || null, page: 1 })}
           />

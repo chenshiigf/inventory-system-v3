@@ -1,5 +1,5 @@
 import { DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Input, Modal, Popconfirm, Space, Table } from "antd";
+import { Alert, App, Button, Input, Modal, Popconfirm, Space, Table, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useState } from "react";
 import * as api from "@/api/inventory";
@@ -93,7 +93,7 @@ export default function WarehousesPage() {
       dataIndex: "product_count",
       key: "product_count",
       width: 140,
-      align: "right",
+      align: "center",
       render: (val: number) => val.toLocaleString("zh-CN"),
     },
     {
@@ -101,7 +101,7 @@ export default function WarehousesPage() {
       dataIndex: "carton_count",
       key: "carton_count",
       width: 140,
-      align: "right",
+      align: "center",
       render: (val: number) => `${val.toLocaleString("zh-CN")} 箱`,
     },
     {
@@ -118,17 +118,27 @@ export default function WarehousesPage() {
           >
             重命名
           </Button>
-          <Popconfirm
-            title={`确认删除仓库「${record.name}」吗？`}
-            description="仅当无关联商品与历史流水时可删除。"
-            okText="确认删除"
-            cancelText="取消"
-            onConfirm={() => void handleDelete(record)}
-          >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
+          {record.product_count > 0 ? (
+            <Tooltip title="该仓库下仍有关联商品，不可删除">
+              <span>
+                <Button type="link" size="small" danger disabled icon={<DeleteOutlined />}>
+                  删除
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Popconfirm
+              title={`确认删除仓库「${record.name}」吗？`}
+              description="仅当无关联商品与历史流水时可删除。"
+              okText="确认删除"
+              cancelText="取消"
+              onConfirm={() => void handleDelete(record)}
+            >
+              <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },

@@ -232,7 +232,9 @@ export default function ProductEditorModal({
       <div style={{ display: "grid", gap: 12 }}>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
           <label>
-            <div style={{ marginBottom: 4, fontWeight: 500 }}>仓库 *</div>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>
+              仓库<span className="required-mark">*</span>
+            </div>
             <Select
               style={{ width: "100%" }}
               placeholder="选择仓库"
@@ -242,7 +244,9 @@ export default function ProductEditorModal({
             />
           </label>
           <label>
-            <div style={{ marginBottom: 4, fontWeight: 500 }}>二级分类 *</div>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>
+              二级分类<span className="required-mark">*</span>
+            </div>
             <Cascader
               style={{ width: "100%" }}
               placeholder="选择一级 / 二级分类"
@@ -335,7 +339,7 @@ export default function ProductEditorModal({
             }}
           >
             <span style={{ fontWeight: 500 }}>
-              包装规格 *{" "}
+              包装规格<span className="required-mark">*</span>{" "}
               {!isEdit && (
                 <span style={{ fontWeight: 400, fontSize: 12, color: "#697386" }}>
                   （新建商品初始库存固定为 0 箱，创建后通过「入库」增加）
@@ -394,17 +398,19 @@ export default function ProductEditorModal({
                       当前 {row.cartonCount} 箱
                     </Tag>
                   )}
-                  <Tooltip title={cannotDeleteReason ?? "删除此包装"}>
-                    <Button
-                      size="small"
-                      danger
-                      icon={<DeleteOutlined />}
-                      disabled={cannotDeleteReason !== null}
-                      onClick={() =>
-                        setPackagings((prev) => prev.filter((item) => item.key !== row.key))
-                      }
-                    />
-                  </Tooltip>
+                  {packagings.length > 1 && (
+                    <Tooltip title={cannotDeleteReason ?? "删除此包装"}>
+                      <Button
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined />}
+                        disabled={cannotDeleteReason !== null}
+                        onClick={() =>
+                          setPackagings((prev) => prev.filter((item) => item.key !== row.key))
+                        }
+                      />
+                    </Tooltip>
+                  )}
                 </div>
               );
             })}

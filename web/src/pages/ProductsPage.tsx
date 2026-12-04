@@ -495,7 +495,7 @@ export default function ProductsPage() {
           {
             title: "选择",
             key: "select",
-            width: 52,
+            width: 46,
             fixed: "left" as const,
             render: (_v: unknown, record: Product) => (
               <Checkbox
@@ -509,22 +509,22 @@ export default function ProductsPage() {
     {
       title: "图片",
       key: "image",
-      width: 74,
+      width: 64,
       render: (_v, record) => (
         <ProductImageThumb
           imagePath={record.image_path}
           alt={record.product_code ?? `#${record.id}`}
-          size={50}
+          size={46}
         />
       ),
     },
     {
       title: "商品编号 / 原货号",
       key: "code",
-      width: 155,
+      width: 130,
       render: (_v, record) => (
         <div className="code-cell">
-          <Space size={6}>
+          <Space size={4}>
             <Link
               to={`/products/${record.id}?returnTo=${encodeURIComponent(listHref)}`}
               className="code-primary"
@@ -543,20 +543,31 @@ export default function ProductsPage() {
     {
       title: "仓库 / 分类",
       key: "location",
-      width: 170,
-      render: (_v, record) => (
-        <div className="code-cell">
-          <span>{record.warehouse_id ? warehouseMap.get(record.warehouse_id) ?? "—" : "—"}</span>
-          <span className="code-secondary">
-            {record.category_id ? categoryLabelMap.get(record.category_id) ?? "—" : "未分类"}
-          </span>
-        </div>
-      ),
+      width: 140,
+      render: (_v, record) => {
+        const categoryText = record.category_id
+          ? categoryLabelMap.get(record.category_id) ?? "—"
+          : "未分类";
+        return (
+          <div className="code-cell">
+            <span>{record.warehouse_id ? warehouseMap.get(record.warehouse_id) ?? "—" : "—"}</span>
+            <Tooltip title={categoryText} mouseEnterDelay={0.3}>
+              <span
+                className="code-secondary"
+                style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+              >
+                {categoryText}
+              </span>
+            </Tooltip>
+          </div>
+        );
+      },
     },
     {
       title: "尺寸",
       key: "size",
-      width: 150,
+      width: 116,
+      ellipsis: true,
       render: (_v, record) =>
         pageEditMode ? (
           <Input
@@ -565,14 +576,18 @@ export default function ProductsPage() {
             value={pageDrafts[record.id]?.size ?? record.size}
             onChange={(e) => updatePageDraft(record.id, { size: e.target.value })}
           />
+        ) : record.size ? (
+          <Tooltip title={record.size} mouseEnterDelay={0.3}>
+            <span>{record.size}</span>
+          </Tooltip>
         ) : (
-          record.size || <span style={{ color: "#9aa4b4" }}>—</span>
+          <span style={{ color: "#9aa4b4" }}>—</span>
         ),
     },
     {
       title: "包装规格与库存",
       key: "packagings",
-      width: 220,
+      width: 184,
       render: (_v, record) => (
         <div className="packaging-stack">
           {record.packagings.map((pkg) => (
@@ -580,7 +595,8 @@ export default function ProductsPage() {
               {pageEditMode ? (
                 <Input
                   size="small"
-                  style={{ width: 92 }}
+                  style={{ width: 108 }}
+                  suffix="/箱"
                   placeholder={record.packagings.length > 1 ? "必填" : "可空"}
                   value={
                     pageDrafts[record.id]?.packingQuantities?.[pkg.id] ??
@@ -602,13 +618,13 @@ export default function ProductsPage() {
     {
       title: "单位",
       key: "unit",
-      width: 94,
+      width: 66,
       render: (_v, record) =>
         pageEditMode ? (
           <Select
             allowClear
             size="small"
-            style={{ width: 78 }}
+            style={{ width: 62 }}
             value={
               pageDrafts[record.id]?.unit !== undefined
                 ? pageDrafts[record.id]?.unit ?? undefined
@@ -627,13 +643,13 @@ export default function ProductsPage() {
     {
       title: "单价",
       key: "price",
-      width: 105,
+      width: 84,
       align: "right",
       render: (_v, record) =>
         pageEditMode ? (
           <Input
             size="small"
-            style={{ width: 88 }}
+            style={{ width: 76 }}
             value={
               pageDrafts[record.id]?.price !== undefined
                 ? pageDrafts[record.id]?.price
@@ -651,7 +667,7 @@ export default function ProductsPage() {
       title: "总库存",
       dataIndex: "total_carton_count",
       key: "total_carton_count",
-      width: 96,
+      width: 86,
       align: "right",
       render: (val: number) => (
         <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
@@ -660,7 +676,7 @@ export default function ProductsPage() {
     {
       title: "备注",
       key: "remark",
-      width: 220,
+      width: 156,
       render: (_v, record) =>
         pageEditMode ? (
           <Input
@@ -684,7 +700,7 @@ export default function ProductsPage() {
     {
       title: "操作",
       key: "actions",
-      width: 170,
+      width: 140,
       fixed: "right",
       render: (_v, record) => {
         const moreItems: MenuProps["items"] = [
@@ -797,6 +813,7 @@ export default function ProductsPage() {
               <Button
                 type="primary"
                 loading={savingPageEdit}
+                disabled={(preparedEdit?.items.length ?? 0) === 0 && !preparedEdit?.error}
                 onClick={() => void submitPageEdits(false)}
               >
                 保存本页修改 ({preparedEdit?.items.length ?? 0})
@@ -970,7 +987,8 @@ export default function ProductsPage() {
           columns={columns}
           dataSource={products}
           loading={loading}
-          scroll={{ x: 1220 }}
+          sticky
+          scroll={{ x: 1120 }}
           pagination={{
             current: listState.page,
             pageSize: listState.pageSize,

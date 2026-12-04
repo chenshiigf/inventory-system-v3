@@ -177,12 +177,22 @@ body {
   width: 100%;
   max-width: 1680px;
   margin: 0 auto;
-  padding: 20px 28px 36px;
+  padding: 20px 20px 36px;
 }
 
 .page-container {
-  max-width: 1380px;
+  max-width: 1480px;
   margin: 0 auto;
+}
+
+.required-mark {
+  color: #cf1322;
+  margin-left: 2px;
+}
+
+.movement-date-input {
+  height: 32px;
+  line-height: 30px;
 }
 
 .page-heading {
@@ -386,10 +396,24 @@ a.dashboard-category-row:hover {
   background: var(--accent-color);
 }
 
+.dashboard-warehouse-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.dashboard-warehouse-card .ant-card-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-height: 260px;
+}
+
 .dashboard-warehouse-wrap {
+  width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 20px;
 }
 
@@ -519,7 +543,12 @@ a.dashboard-category-row:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 180px;
+  max-width: 112px;
+}
+
+.ant-table-cell-fix-right-first {
+  border-left: 1px solid var(--border-color);
+  box-shadow: -4px 0 10px rgb(15 23 42 / 5%);
 }
 
 .product-remark-popover {

@@ -1,5 +1,11 @@
-import { DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
-import { Alert, App, Button, Input, Modal, Popconfirm, Space, Table, Tag } from "antd";
+import {
+  DeleteOutlined,
+  DownOutlined,
+  EditOutlined,
+  PlusOutlined,
+  RightOutlined,
+} from "@ant-design/icons";
+import { Alert, App, Button, Input, Modal, Popconfirm, Space, Table, Tag, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useState } from "react";
 import * as api from "@/api/inventory";
@@ -116,8 +122,8 @@ export default function CategoriesPage() {
     {
       title: "子分类数",
       key: "child_count",
-      width: 120,
-      align: "right",
+      width: 130,
+      align: "center",
       render: (_value, record) =>
         record.parent_id === null ? record.children.length : "—",
     },
@@ -145,17 +151,27 @@ export default function CategoriesPage() {
           >
             重命名
           </Button>
-          <Popconfirm
-            title={`确认删除分类「${record.name}」吗？`}
-            description="存在子分类或关联商品时无法删除。"
-            okText="确认删除"
-            cancelText="取消"
-            onConfirm={() => void handleDelete(record)}
-          >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
+          {record.children.length > 0 ? (
+            <Tooltip title="存在二级子分类，请先删除子分类">
+              <span>
+                <Button type="link" size="small" danger disabled icon={<DeleteOutlined />}>
+                  删除
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            <Popconfirm
+              title={`确认删除分类「${record.name}」吗？`}
+              description="关联有商品的分类无法删除。"
+              okText="确认删除"
+              cancelText="取消"
+              onConfirm={() => void handleDelete(record)}
+            >
+              <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
@@ -194,6 +210,23 @@ export default function CategoriesPage() {
             defaultExpandAllRows: true,
             childrenColumnName: "children",
             rowExpandable: (record) => record.parent_id === null && record.children.length > 0,
+            expandIcon: ({ expandable, expanded, onExpand, record }) => {
+              if (!expandable) {
+                return record.parent_id === null ? (
+                  <span style={{ display: "inline-block", width: 22 }} />
+                ) : null;
+              }
+              return (
+                <Button
+                  type="text"
+                  size="small"
+                  style={{ width: 22, height: 22, padding: 0, marginRight: 4 }}
+                  icon={expanded ? <DownOutlined style={{ fontSize: 10 }} /> : <RightOutlined style={{ fontSize: 10 }} />}
+                  aria-label={expanded ? "收起子分类" : "展开子分类"}
+                  onClick={(e) => onExpand(record, e)}
+                />
+              );
+            },
           }}
         />
       </div>

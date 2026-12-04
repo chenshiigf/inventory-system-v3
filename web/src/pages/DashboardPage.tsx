@@ -313,7 +313,11 @@ export default function DashboardPage() {
       </div>
 
       <div className="dashboard-panels-grid">
-        <Card title="一级分类库存分布" size="small">
+        <Card
+          title="一级分类库存分布"
+          size="small"
+          extra={<span style={{ fontSize: 12, color: "#697386" }}>仅统计在用商品</span>}
+        >
           {loading ? (
             <Skeleton active paragraph={{ rows: 5 }} />
           ) : (
@@ -324,7 +328,12 @@ export default function DashboardPage() {
           )}
         </Card>
 
-        <Card title="仓库库存分布" size="small">
+        <Card
+          title="仓库库存分布"
+          size="small"
+          className="dashboard-warehouse-card"
+          extra={<span style={{ fontSize: 12, color: "#697386" }}>仅统计在用商品</span>}
+        >
           {loading ? (
             <Skeleton active paragraph={{ rows: 4 }} />
           ) : (
