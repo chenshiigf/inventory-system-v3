@@ -1,0 +1,427 @@
+import { DeleteOutlined, PlusOutlined, UploadOutlined } from "@ant-design/icons";
+import { Alert, Button, Cascader, Input, Modal, Select, Space, Tag, Tooltip } from "antd";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import * as api from "@/api/inventory";
+import ProductImageThumb from "@/components/ProductImageThumb";
+import { buildCategoryCascaderOptions, findCategoryPath } from "@/lib/categories";
+import type {
+  CategoryTreeNode,
+  Product,
+  ProductUnit,
+  Warehouse,
+} from "@/types/inventory";
+
+interface PackagingDraft {
+  key: string;
+  id: number | null;
+  packingQty: string;
+  cartonCount: number;
+}
+
+interface ProductEditorModalProps {
+  open: boolean;
+  product: Product | null;
+  warehouses: Warehouse[];
+  categoryTree: CategoryTreeNode[];
+  onCancel: () => void;
+  onSaved: (saved: Product) => Promise<void> | void;
+}
+
+const PRICE_PATTERN = /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/;
+
+function newRowKey(): string {
+  return `pkg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export default function ProductEditorModal({
+  open,
+  product,
+  warehouses,
+  categoryTree,
+  onCancel,
+  onSaved,
+}: ProductEditorModalProps) {
+  const isEdit = product !== null;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [warehouseId, setWarehouseId] = useState<number | undefined>(undefined);
+  const [categoryPath, setCategoryPath] = useState<number[]>([]);
+  const [originalCode, setOriginalCode] = useState("");
+  const [imagePath, setImagePath] = useState<string | null>(null);
+  const [size, setSize] = useState("");
+  const [unit, setUnit] = useState<ProductUnit | undefined>(undefined);
+  const [price, setPrice] = useState("");
+  const [remark, setRemark] = useState("");
+  const [packagings, setPackagings] = useState<PackagingDraft[]>([]);
+
+  const [uploading, setUploading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const categoryOptions = useMemo(
+    () => buildCategoryCascaderOptions(categoryTree, { leafOnlySelection: true }),
+    [categoryTree],
+  );
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setError(null);
+    if (product) {
+      setWarehouseId(product.warehouse_id ?? undefined);
+      setCategoryPath(findCategoryPath(categoryTree, product.category_id));
+      setOriginalCode(product.original_product_code ?? "");
+      setImagePath(product.image_path ?? null);
+      setSize(product.size ?? "");
+      setUnit(product.unit ?? undefined);
+      setPrice(product.price !== null && product.price !== undefined ? String(product.price) : "");
+      setRemark(product.remark ?? "");
+      setPackagings(
+        product.packagings.length > 0
+          ? product.packagings.map((p) => ({
+              key: `existing-${p.id}`,
+              id: p.id,
+              packingQty: p.packing_qty !== null ? String(p.packing_qty) : "",
+              cartonCount: p.carton_count,
+            }))
+          : [{ key: newRowKey(), id: null, packingQty: "", cartonCount: 0 }],
+      );
+    } else {
+      setWarehouseId(warehouses.length === 1 ? warehouses[0].id : undefined);
+      setCategoryPath([]);
+      setOriginalCode("");
+      setImagePath(null);
+      setSize("");
+      setUnit(undefined);
+      setPrice("");
+      setRemark("");
+      setPackagings([{ key: newRowKey(), id: null, packingQty: "", cartonCount: 0 }]);
+    }
+  }, [open, product, warehouses, categoryTree]);
+
+  async function handleFileSelected(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError("图片大小不能超过 10MB。");
+      return;
+    }
+    setUploading(true);
+    setError(null);
+    try {
+      const uploaded = await api.uploadProductImage(file);
+      setImagePath(uploaded.image_path);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "上传图片失败。");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleSubmit() {
+    setError(null);
+    if (!warehouseId) {
+      setError("请选择仓库。");
+      return;
+    }
+    if (categoryPath.length !== 2) {
+      setError("请选择二级分类。");
+      return;
+    }
+    const categoryId = categoryPath[1];
+
+    const trimmedPrice = price.trim();
+    if (trimmedPrice && (!PRICE_PATTERN.test(trimmedPrice) || Number(trimmedPrice) >= 10 ** 10)) {
+      setError("单价须为非负数字，最多两位小数。");
+      return;
+    }
+
+    if (packagings.length === 0) {
+      setError("至少保留 1 个包装规格。");
+      return;
+    }
+
+    const parsedPackagings: Array<{ id?: number | null; packing_qty: number | null }> = [];
+    const seenQuantities = new Set<number>();
+
+    for (let i = 0; i < packagings.length; i += 1) {
+      const raw = packagings[i].packingQty.trim();
+      if (!raw) {
+        if (packagings.length > 1) {
+          setError(`多包装规格下，第 ${i + 1} 行每箱装箱数不能为空。`);
+          return;
+        }
+        parsedPackagings.push({ id: packagings[i].id, packing_qty: null });
+        continue;
+      }
+      if (!/^\d+$/.test(raw) || Number(raw) <= 0 || !Number.isSafeInteger(Number(raw))) {
+        setError(`第 ${i + 1} 行装箱数须为正整数。`);
+        return;
+      }
+      const qty = Number(raw);
+      if (seenQuantities.has(qty)) {
+        setError("同商品下的每箱装箱数不能重复。");
+        return;
+      }
+      seenQuantities.add(qty);
+      parsedPackagings.push({ id: packagings[i].id, packing_qty: qty });
+    }
+
+    setSubmitting(true);
+    try {
+      let saved: Product;
+      if (isEdit && product) {
+        saved = await api.updateProduct(product.id, {
+          warehouse_id: warehouseId,
+          category_id: categoryId,
+          original_product_code: originalCode.trim() || null,
+          image_path: imagePath,
+          size: size.trim(),
+          unit: unit ?? null,
+          price: trimmedPrice || null,
+          remark: remark.trim() || null,
+          packagings: parsedPackagings.map((p) =>
+            p.id !== null && p.id !== undefined
+              ? { id: p.id, packing_qty: p.packing_qty }
+              : { packing_qty: p.packing_qty },
+          ),
+        });
+      } else {
+        saved = await api.createProduct({
+          warehouse_id: warehouseId,
+          category_id: categoryId,
+          original_product_code: originalCode.trim() || null,
+          image_path: imagePath,
+          size: size.trim(),
+          unit: unit ?? null,
+          price: trimmedPrice || null,
+          remark: remark.trim() || null,
+          packagings: parsedPackagings.map((p) => ({
+            packing_qty: p.packing_qty,
+            carton_count: 0,
+          })),
+        });
+      }
+      await onSaved(saved);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存商品失败。");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={isEdit ? `编辑商品 · ${product?.product_code ?? `#${product?.id}`}` : "新增商品"}
+      open={open}
+      width={680}
+      okText={isEdit ? "保存修改" : "创建商品"}
+      cancelText="取消"
+      confirmLoading={submitting}
+      okButtonProps={{ disabled: uploading }}
+      onCancel={onCancel}
+      onOk={() => void handleSubmit()}
+      destroyOnClose
+    >
+      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
+
+      <div style={{ display: "grid", gap: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>仓库 *</div>
+            <Select
+              style={{ width: "100%" }}
+              placeholder="选择仓库"
+              value={warehouseId}
+              options={warehouses.map((w) => ({ value: w.id, label: w.name }))}
+              onChange={(val) => setWarehouseId(val)}
+            />
+          </label>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>二级分类 *</div>
+            <Cascader
+              style={{ width: "100%" }}
+              placeholder="选择一级 / 二级分类"
+              value={categoryPath}
+              options={categoryOptions}
+              onChange={(val) => setCategoryPath((val as number[]) ?? [])}
+            />
+          </label>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>原货号（可选）</div>
+            <Input
+              maxLength={100}
+              placeholder="老系统或外部货号"
+              value={originalCode}
+              onChange={(e) => setOriginalCode(e.target.value)}
+            />
+          </label>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>尺寸（可选）</div>
+            <Input
+              maxLength={200}
+              placeholder="例如：30×20×15cm"
+              value={size}
+              onChange={(e) => setSize(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>单位（可选）</div>
+            <Select
+              allowClear
+              style={{ width: "100%" }}
+              placeholder="选择单位"
+              value={unit}
+              options={[
+                { value: "pcs", label: "pcs" },
+                { value: "set", label: "set" },
+              ]}
+              onChange={(val) => setUnit(val)}
+            />
+          </label>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>单价 RMB（可选）</div>
+            <Input
+              placeholder="例如：12.50"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div>
+          <div style={{ marginBottom: 6, fontWeight: 500 }}>商品主图（仅单张主图）</div>
+          <Space align="center" size="middle">
+            <ProductImageThumb imagePath={imagePath} alt="主图预览" size={64} />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              style={{ display: "none" }}
+              onChange={(e) => void handleFileSelected(e)}
+            />
+            <Button
+              icon={<UploadOutlined />}
+              loading={uploading}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {imagePath ? "更换图片" : "上传图片"}
+            </Button>
+            {imagePath && (
+              <Button danger onClick={() => setImagePath(null)} disabled={uploading}>
+                清空图片
+              </Button>
+            )}
+          </Space>
+        </div>
+
+        <div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 6,
+            }}
+          >
+            <span style={{ fontWeight: 500 }}>
+              包装规格 *{" "}
+              {!isEdit && (
+                <span style={{ fontWeight: 400, fontSize: 12, color: "#697386" }}>
+                  （新建商品初始库存固定为 0 箱，创建后通过「入库」增加）
+                </span>
+              )}
+            </span>
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              onClick={() =>
+                setPackagings((prev) => [
+                  ...prev,
+                  { key: newRowKey(), id: null, packingQty: "", cartonCount: 0 },
+                ])
+              }
+            >
+              添加包装
+            </Button>
+          </div>
+          <div style={{ display: "grid", gap: 8 }}>
+            {packagings.map((row, index) => {
+              const cannotDeleteReason =
+                packagings.length <= 1
+                  ? "至少保留 1 个包装规格"
+                  : row.cartonCount > 0
+                    ? "该包装仍有库存，请先盘点调整为 0 再删除"
+                    : null;
+
+              return (
+                <div
+                  key={row.key}
+                  style={{ display: "flex", alignItems: "center", gap: 8 }}
+                >
+                  <span style={{ width: 64, color: "#697386", fontSize: 12 }}>
+                    包装 {index + 1}
+                  </span>
+                  <Input
+                    style={{ flex: 1 }}
+                    placeholder={
+                      packagings.length > 1
+                        ? "每箱装箱数（必填正整数）"
+                        : "每箱装箱数（单包装可留空）"
+                    }
+                    value={row.packingQty}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPackagings((prev) =>
+                        prev.map((item) =>
+                          item.key === row.key ? { ...item, packingQty: val } : item,
+                        ),
+                      );
+                    }}
+                  />
+                  {isEdit && (
+                    <Tag style={{ margin: 0, minWidth: 82, textAlign: "center" }}>
+                      当前 {row.cartonCount} 箱
+                    </Tag>
+                  )}
+                  <Tooltip title={cannotDeleteReason ?? "删除此包装"}>
+                    <Button
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      disabled={cannotDeleteReason !== null}
+                      onClick={() =>
+                        setPackagings((prev) => prev.filter((item) => item.key !== row.key))
+                      }
+                    />
+                  </Tooltip>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <label>
+          <div style={{ marginBottom: 4, fontWeight: 500 }}>备注（可选）</div>
+          <Input.TextArea
+            rows={2}
+            maxLength={2000}
+            value={remark}
+            onChange={(e) => setRemark(e.target.value)}
+            placeholder="商品备注"
+          />
+        </label>
+      </div>
+    </Modal>
+  );
+}

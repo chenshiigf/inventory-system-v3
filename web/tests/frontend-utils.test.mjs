@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  formatBeijingTime,
+  formatMovementQuantity,
+  getProductImageUrl,
+  parseContentDispositionFilename,
+} from "../src/lib/formatters.ts";
+import {
+  buildProductListHref,
+  DEFAULT_PRODUCT_LIST_STATE,
+  getSafeReturnTo,
+  parseProductListState,
+} from "../src/lib/productListState.ts";
+import { prepareProductPageEdit } from "../src/lib/productPageEdit.ts";
+
+test("parseProductListState defaults and stock_status compatibility", () => {
+  const def = parseProductListState(new URLSearchParams());
+  assert.deepEqual(def, DEFAULT_PRODUCT_LIST_STATE);
+  assert.equal(def.pageSize, 100);
+  assert.equal(def.status, "active");
+
+  const inStock = parseProductListState(
+    new URLSearchParams("stock_status=in_stock&page=2&page_size=50&warehouse_id=3"),
+  );
+  assert.equal(inStock.stockMin, 1);
+  assert.equal(inStock.stockMax, null);
+  assert.equal(inStock.page, 2);
+  assert.equal(inStock.pageSize, 50);
+  assert.equal(inStock.warehouseId, 3);
+
+  const zero = parseProductListState(new URLSearchParams("stock_status=zero&page_size=999"));
+  assert.equal(zero.stockMin, 0);
+  assert.equal(zero.stockMax, 0);
+  assert.equal(zero.pageSize, 100);
+});
+
+test("buildProductListHref and getSafeReturnTo guard open redirects", () => {
+  const href = buildProductListHref({
+    ...DEFAULT_PRODUCT_LIST_STATE,
+    warehouseId: 2,
+    search: "261201",
+    page: 3,
+  });
+  assert.equal(href, "/products?warehouse_id=2&search=261201&page=3");
+  assert.equal(getSafeReturnTo(href), href);
+  assert.equal(getSafeReturnTo("/products"), "/products");
+  assert.equal(getSafeReturnTo("//evil.example/products"), null);
+  assert.equal(getSafeReturnTo("https://evil.example/products"), null);
+  assert.equal(getSafeReturnTo("/products/123"), null);
+});
+
+test("prepareProductPageEdit handles minimal diff, cleared size, swap, and stocked confirm", () => {
+  const products = [
+    {
+      id: 10,
+      category_id: 2,
+      warehouse_id: 1,
+      product_code: "261201",
+      original_product_code: null,
+      is_active: true,
+      image_path: null,
+      size: "30x20cm",
+      unit: "pcs",
+      price: "12.50",
+      remark: "old",
+      total_carton_count: 5,
+      created_at: "2026-12-04T01:00:00",
+      updated_at: "2026-12-04T02:00:00",
+      packagings: [
+        { id: 101, packing_qty: 12, carton_count: 5, sort_order: 0 },
+        { id: 102, packing_qty: 24, carton_count: 0, sort_order: 1 },
+      ],
+    },
+  ];
+
+  // Swap 12 <-> 24 and clear size -> empty string ""
+  const res = prepareProductPageEdit(products, {
+    10: {
+      size: "   ",
+      packingQuantities: { 101: "24", 102: "12" },
+    },
+  });
+  assert.equal(res.error, null);
+  assert.equal(res.stockedPacking, true);
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].size, "");
+  assert.equal(res.items[0].updated_at, "2026-12-04T02:00:00");
+  assert.deepEqual(res.items[0].packagings, [
+    { id: 101, previous_packing_qty: 12, packing_qty: 24 },
+    { id: 102, previous_packing_qty: 24, packing_qty: 12 },
+  ]);
+
+  // Duplicate packing_qty after edit is rejected
+  const dup = prepareProductPageEdit(products, {
+    10: { packingQuantities: { 101: "24" } },
+  });
+  assert.ok(dup.error && dup.error.includes("不能重复"));
+
+  // Multi-packaging empty packing_qty rejected
+  const emptyMulti = prepareProductPageEdit(products, {
+    10: { packingQuantities: { 102: "" } },
+  });
+  assert.ok(emptyMulti.error && emptyMulti.error.includes("不能为空"));
+});
+
+test("formatters convert naive UTC to Beijing time, image URLs, and filenames", () => {
+  assert.equal(formatBeijingTime("2026-12-03T16:30:00"), "2026-12-04 00:30");
+  assert.equal(formatBeijingTime("2026-12-04T05:15:00Z"), "2026-12-04 13:15");
+
+  assert.equal(getProductImageUrl("products/abc.webp"), "/api/uploads/products/abc.webp");
+  assert.equal(getProductImageUrl(null), null);
+
+  assert.equal(
+    parseContentDispositionFilename(
+      "attachment; filename=\"quote.xlsx\"; filename*=UTF-8''%E6%8A%A5%E4%BB%B7%E5%8D%95.xlsx",
+    ),
+    "报价单.xlsx",
+  );
+
+  assert.equal(
+    formatMovementQuantity({
+      movement_type: "ADJUST",
+      quantity: 3,
+      before_carton_count: 10,
+      after_carton_count: 7,
+    }),
+    "-3 箱",
+  );
+});
