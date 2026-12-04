@@ -124,13 +124,14 @@ export default function MovementsPage() {
     {
       title: "主图",
       key: "image",
-      width: 140,
+      className: "product-image-cell",
+      width: 132,
       render: (_v, row) => (
         <ProductImageThumb
           imagePath={row.image_path}
           alt={row.product_code ?? `商品 ${row.product_id}`}
-          width={120}
-          height={90}
+          width={116}
+          height={80}
         />
       ),
     },

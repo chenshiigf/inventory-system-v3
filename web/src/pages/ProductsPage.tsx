@@ -541,13 +541,14 @@ export default function ProductsPage() {
     {
       title: "商品图片",
       key: "image",
-      width: 140,
+      className: "product-image-cell",
+      width: 132,
       render: (_v, record) => (
         <ProductImageThumb
           imagePath={record.image_path}
           alt={record.product_code ?? `#${record.id}`}
-          width={120}
-          height={90}
+          width={116}
+          height={80}
         />
       ),
     },
