@@ -115,7 +115,9 @@ export default function ProductDetailPage() {
       dataIndex: "carton_count",
       key: "carton_count",
       align: "right",
-      render: (val: number) => <strong>{val} 箱</strong>,
+      render: (val: number) => (
+        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
+      ),
     },
   ];
 
@@ -209,7 +211,7 @@ export default function ProductDetailPage() {
           </Button>
           <Button
             icon={<ExportOutlined />}
-            disabled={!detail.is_active || detail.total_carton_count <= 0}
+            disabled={!detail.is_active}
             onClick={() => setMovementModal("OUT")}
           >
             出库
@@ -253,7 +255,9 @@ export default function ProductDetailPage() {
             <Descriptions.Item label="单位">{detail.unit ?? "—"}</Descriptions.Item>
             <Descriptions.Item label="单价">{formatPrice(detail.price)}</Descriptions.Item>
             <Descriptions.Item label="当前总库存">
-              <strong>{detail.total_carton_count} 箱</strong>
+              <strong style={detail.total_carton_count < 0 ? { color: "#cf1322" } : undefined}>
+                {detail.total_carton_count} 箱
+              </strong>
             </Descriptions.Item>
             <Descriptions.Item label="创建时间">
               {formatBeijingTime(detail.created_at)}

@@ -486,7 +486,7 @@ class StockAdjustmentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     product_packaging_id: PositiveInt
-    actual_carton_count: NonNegativeInt
+    actual_carton_count: Annotated[int, Field(strict=True)]
     remark: str = Field(max_length=2000)
 
     @field_validator("remark")

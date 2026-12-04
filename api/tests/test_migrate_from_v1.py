@@ -136,7 +136,7 @@ def _create_synthetic_v1_env(
             (now, now),
         )
         conn.execute("INSERT INTO product_packagings VALUES (5, 10, 12, 7, 0, ?, ?)", (now, now))
-        conn.execute("INSERT INTO product_packagings VALUES (6, 11, NULL, 2, 0, ?, ?)", (now, now))
+        conn.execute("INSERT INTO product_packagings VALUES (6, 11, NULL, -3, 0, ?, ?)", (now, now))
         # Simulate deleted packaging ID 9 so sqlite_sequence is higher than max existing id=6
         conn.execute("UPDATE sqlite_sequence SET seq = 9 WHERE name = 'product_packagings'")
         conn.execute(
@@ -145,6 +145,10 @@ def _create_synthetic_v1_env(
         )
         conn.execute(
             "INSERT INTO inventory_movements VALUES (2, 10, NULL, 1, 'OUT', 1, 1, 0, 24, 'pcs', 'deleted pack', ?)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO inventory_movements VALUES (3, 11, 6, 1, 'OUT', 3, 0, -3, NULL, 'set', 'negative stock', ?)",
             (now,),
         )
         conn.execute("INSERT INTO product_code_months VALUES ('202611', 4)")
@@ -163,8 +167,8 @@ def test_migrate_v1_to_v3_lossless_and_boots_v3_app(tmp_path: Path) -> None:
     assert report.products == 2
     assert report.active_products == 1
     assert report.packagings == 2
-    assert report.total_cartons == 9
-    assert report.movements == 2
+    assert report.total_cartons == 4
+    assert report.movements == 3
     assert report.code_months == 1
     assert report.copied_images == 1
 
@@ -188,8 +192,10 @@ def test_migrate_v1_to_v3_lossless_and_boots_v3_app(tmp_path: Path) -> None:
 
         listed = client.get("/api/products?status=all").json()
         assert listed["total"] == 2
-        p10 = listed["items"][0]
+        p10, p11 = listed["items"][0], listed["items"][1]
         assert p10["product_code"] == "250001"
+        assert p11["total_carton_count"] == -3
+        assert client.get("/api/products?status=all&stock_max=-1").json()["total"] == 1
         assert p10["original_product_code"] == "01-01-001"
         assert p10["image_path"] == "products/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4.webp"
         assert client.get(f"/api/uploads/{p10['image_path']}").status_code == 200

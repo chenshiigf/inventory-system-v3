@@ -77,7 +77,7 @@ function CategoryDistributionPanel({
   if (items.length === 0) {
     return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无分类库存数据" />;
   }
-  const maxCartons = Math.max(...items.map((item) => item.carton_count), 0);
+  const maxCartons = Math.max(...items.map((item) => Math.max(0, item.carton_count)), 0);
 
   return (
     <div>
@@ -91,7 +91,7 @@ function CategoryDistributionPanel({
       </div>
       <div className="dashboard-category-list">
         {items.map((item, idx) => {
-          const widthPct = maxCartons > 0 ? (item.carton_count / maxCartons) * 100 : 0;
+          const widthPct = maxCartons > 0 ? (Math.max(0, item.carton_count) / maxCartons) * 100 : 0;
           const inner = (
             <>
               <span className={`dashboard-category-rank${idx === 0 ? " is-leading" : ""}`}>
@@ -154,6 +154,7 @@ function WarehouseDonutChart({
 
   const radius = 58;
   const circumference = 2 * Math.PI * radius;
+  const positiveSum = items.reduce((sum, item) => sum + Math.max(0, item.carton_count), 0);
   let offset = 0;
 
   return (
@@ -167,9 +168,9 @@ function WarehouseDonutChart({
           stroke="#eef1f6"
           strokeWidth={22}
         />
-        {totalCartonCount > 0 &&
+        {positiveSum > 0 &&
           items.map((item, idx) => {
-            const segment = (item.carton_count / totalCartonCount) * circumference;
+            const segment = (Math.max(0, item.carton_count) / positiveSum) * circumference;
             const dashOffset = -offset;
             offset += segment;
             if (segment <= 0) {

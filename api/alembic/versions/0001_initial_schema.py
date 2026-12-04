@@ -133,10 +133,6 @@ def upgrade() -> None:
             name="ck_product_packagings_packing_qty_positive",
         ),
         sa.CheckConstraint(
-            "carton_count >= 0",
-            name="ck_product_packagings_carton_count_nonnegative",
-        ),
-        sa.CheckConstraint(
             "sort_order >= 0",
             name="ck_product_packagings_sort_order_nonnegative",
         ),
@@ -176,14 +172,6 @@ def upgrade() -> None:
             name="ck_inventory_movements_type_valid",
         ),
         sa.CheckConstraint("quantity > 0", name="ck_inventory_movements_quantity_positive"),
-        sa.CheckConstraint(
-            "before_carton_count >= 0",
-            name="ck_inventory_movements_before_nonnegative",
-        ),
-        sa.CheckConstraint(
-            "after_carton_count >= 0",
-            name="ck_inventory_movements_after_nonnegative",
-        ),
         sa.ForeignKeyConstraint(
             ["product_id"],
             ["products.id"],

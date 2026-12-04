@@ -104,7 +104,7 @@ export function prepareProductPageEdit(
           previous_packing_qty: packaging.packing_qty,
           packing_qty: nextQty,
         });
-        if (packaging.carton_count > 0) {
+        if (packaging.carton_count !== 0) {
           stockedPacking = true;
         }
       }

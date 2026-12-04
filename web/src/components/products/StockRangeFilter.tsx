@@ -19,6 +19,9 @@ function describeRange(stockMin: number | null, stockMax: number | null): string
   if (stockMin === 0 && stockMax === 0) {
     return "库存：零库存";
   }
+  if (stockMin === null && stockMax === -1) {
+    return "库存：负库存";
+  }
   if (stockMin !== null && stockMax !== null) {
     return `库存：${stockMin} ~ ${stockMax} 箱`;
   }
@@ -57,12 +60,12 @@ export default function StockRangeFilter({
   function applyCustom() {
     const minStr = minDraft.trim();
     const maxStr = maxDraft.trim();
-    if (minStr && !/^\d+$/.test(minStr)) {
-      setValidationError("最少箱数须为非负整数。");
+    if (minStr && (!/^-?\d+$/.test(minStr) || !Number.isSafeInteger(Number(minStr)))) {
+      setValidationError("最少箱数须为整数。");
       return;
     }
-    if (maxStr && !/^\d+$/.test(maxStr)) {
-      setValidationError("最多箱数须为非负整数。");
+    if (maxStr && (!/^-?\d+$/.test(maxStr) || !Number.isSafeInteger(Number(maxStr)))) {
+      setValidationError("最多箱数须为整数。");
       return;
     }
     const minNum = minStr ? Number(minStr) : null;
@@ -99,6 +102,14 @@ export default function StockRangeFilter({
           onClick={() => applyQuick(0, 0)}
         >
           零库存
+        </Button>
+        <Button
+          size="small"
+          danger={stockMin === null && stockMax === -1}
+          type={stockMin === null && stockMax === -1 ? "primary" : "default"}
+          onClick={() => applyQuick(null, -1)}
+        >
+          负库存
         </Button>
       </div>
       <div className="stock-range-inputs">

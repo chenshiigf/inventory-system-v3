@@ -55,8 +55,8 @@ def list_products(
         Literal["active", "inactive", "all"], Query(alias="status")
     ] = "active",
     stock_status: Annotated[Literal["all", "in_stock", "zero"], Query()] = "all",
-    stock_min: Annotated[int | None, Query(ge=0)] = None,
-    stock_max: Annotated[int | None, Query(ge=0)] = None,
+    stock_min: Annotated[int | None, Query()] = None,
+    stock_max: Annotated[int | None, Query()] = None,
 ) -> ProductListRead:
     return product_service.list_products(
         db,

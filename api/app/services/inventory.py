@@ -300,12 +300,7 @@ def _apply_packaging_movement(
         raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
 
     before = packaging.carton_count
-    if direction == "OUT" and quantity > before:
-        raise DomainError("出库数不能超过当前包装库存。", status_code=409)
-
     after = before + quantity if direction == "IN" else before - quantity
-    if after < 0:
-        raise DomainError("库存不能为负数。", status_code=409)
 
     packaging.carton_count = after
     movement = InventoryMovement(

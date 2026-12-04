@@ -32,8 +32,8 @@ function parsePositiveInt(value: string | null): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function parseNonNegativeInt(value: string | null): number | null {
-  if (value === null || !/^\d+$/.test(value)) {
+function parseSignedInt(value: string | null): number | null {
+  if (value === null || !/^-?\d+$/.test(value)) {
     return null;
   }
   const parsed = Number(value);
@@ -44,8 +44,8 @@ export function parseProductListState(source: URLSearchParams): ProductListState
   const status = source.get("status");
   const stockStatus = source.get("stock_status");
   const hasStockRange = source.has("stock_min") || source.has("stock_max");
-  const stockMin = parseNonNegativeInt(source.get("stock_min"));
-  const stockMax = parseNonNegativeInt(source.get("stock_max"));
+  const stockMin = parseSignedInt(source.get("stock_min"));
+  const stockMax = parseSignedInt(source.get("stock_max"));
   const parsedPageSize = parsePositiveInt(source.get("page_size"));
   const pageSize =
     parsedPageSize !== null && (ALLOWED_PAGE_SIZES as readonly number[]).includes(parsedPageSize)

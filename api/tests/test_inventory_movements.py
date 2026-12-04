@@ -47,14 +47,26 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
     pack2_id = in2.json()["product_packaging_id"]
     assert pack2_id != pack1_id
 
-    # OUT exceeding stock fails 409
-    assert (
-        auth_client.post(
-            f"/api/products/{pid}/stock/out",
-            json={"product_packaging_id": pack2_id, "quantity": 5},
-        ).status_code
-        == 409
+    # OUT beyond current stock is allowed and creates negative stock
+    out_neg = auth_client.post(
+        f"/api/products/{pid}/stock/out",
+        json={"product_packaging_id": pack2_id, "quantity": 5, "remark": "超发"},
     )
+    assert out_neg.status_code == 201
+    assert out_neg.json()["before_carton_count"] == 4
+    assert out_neg.json()["after_carton_count"] == -1
+
+    # Filter products by negative stock
+    neg_list = auth_client.get("/api/products?stock_max=-1").json()
+    assert neg_list["total"] == 0  # total_carton_count = 10 + (-1) = 9 > -1
+
+    # OUT back up via IN so subsequent assertions start from clean positive stock (4 cartons)
+    restock = auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"product_packaging_id": pack2_id, "quantity": 5},
+    )
+    assert restock.status_code == 201
+    assert restock.json()["after_carton_count"] == 4
 
     # OUT valid
     out1 = auth_client.post(
@@ -64,7 +76,7 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
     assert out1.status_code == 201
     assert out1.json()["after_carton_count"] == 7
 
-    # Batch outbound preview & atomic failure/success
+    # Batch outbound preview & atomic rollback / commit (including going negative)
     preview = auth_client.post(
         "/api/inventory/batch-outbound/preview",
         json={"product_ids": [pid]},
@@ -72,13 +84,13 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
     assert preview.status_code == 200
     assert len(preview.json()["products"][0]["packagings"]) == 2
 
-    # Second line exceeds stock -> whole batch rolls back, first line NOT deducted
+    # Second line references non-existent packaging -> whole batch rolls back, first line NOT deducted
     bad_batch = auth_client.post(
         "/api/inventory/batch-outbound/commit",
         json={
             "items": [
                 {"product_id": pid, "product_packaging_id": pack1_id, "quantity": 2},
-                {"product_id": pid, "product_packaging_id": pack2_id, "quantity": 99},
+                {"product_id": pid, "product_packaging_id": 999999, "quantity": 1},
             ],
             "remark": "装柜",
         },
@@ -91,15 +103,17 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
         json={
             "items": [
                 {"product_id": pid, "product_packaging_id": pack1_id, "quantity": 2},
-                {"product_id": pid, "product_packaging_id": pack2_id, "quantity": 4},
+                {"product_id": pid, "product_packaging_id": pack2_id, "quantity": 5},
             ],
-            "remark": "整批出货",
+            "remark": "整批出货允许负库存",
         },
     )
     assert ok_batch.status_code == 200
-    assert ok_batch.json() == {"movement_count": 2, "total_cartons": 6}
+    assert ok_batch.json() == {"movement_count": 2, "total_cartons": 7}
+    after_batch = auth_client.get(f"/api/products/{pid}").json()
+    assert after_batch["total_carton_count"] == 4  # pack1=5, pack2=-1
 
-    # Deactivate: IN/OUT rejected, ADJUST still allowed!
+    # Deactivate: IN/OUT rejected, ADJUST to negative & back to 0 still allowed!
     auth_client.post(f"/api/products/{pid}/deactivate")
     assert (
         auth_client.post(
@@ -115,13 +129,24 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
         ).status_code
         == 422
     )
-    adj = auth_client.post(
+    adj_neg = auth_client.post(
         f"/api/products/{pid}/stock/adjust",
-        json={"product_packaging_id": pack1_id, "actual_carton_count": 0, "remark": "停用清仓"},
+        json={"product_packaging_id": pack1_id, "actual_carton_count": -2, "remark": "停用负盘点"},
     )
-    assert adj.status_code == 201
-    assert adj.json()["quantity"] == 5
-    assert adj.json()["after_carton_count"] == 0
+    assert adj_neg.status_code == 201
+    assert adj_neg.json()["quantity"] == 7
+    assert adj_neg.json()["after_carton_count"] == -2
+
+    # Product total stock is now -3 (< 0), so stock_max=-1 finds it (with status=inactive)
+    assert auth_client.get("/api/products?status=inactive&stock_max=-1").json()["total"] == 1
+
+    adj_zero = auth_client.post(
+        f"/api/products/{pid}/stock/adjust",
+        json={"product_packaging_id": pack1_id, "actual_carton_count": 0, "remark": "停用清零"},
+    )
+    assert adj_zero.status_code == 201
+    assert adj_zero.json()["quantity"] == 2
+    assert adj_zero.json()["after_carton_count"] == 0
 
     # Delete empty packaging preserves movement snapshots with product_packaging_id=None
     auth_client.patch(
@@ -129,7 +154,7 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
         json={"packagings": [{"id": pack2_id, "packing_qty": 24}]},
     )
     history = auth_client.get(f"/api/inventory-movements?product_id={pid}").json()
-    assert history["total"] == 6
+    assert history["total"] == 9
     assert any(
         row["product_packaging_id"] is None and row["packing_qty_snapshot"] == 12
         for row in history["items"]

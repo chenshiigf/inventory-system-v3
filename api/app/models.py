@@ -167,10 +167,6 @@ class ProductPackaging(Base):
             name="ck_product_packagings_packing_qty_positive",
         ),
         CheckConstraint(
-            "carton_count >= 0",
-            name="ck_product_packagings_carton_count_nonnegative",
-        ),
-        CheckConstraint(
             "sort_order >= 0",
             name="ck_product_packagings_sort_order_nonnegative",
         ),
@@ -216,14 +212,6 @@ class InventoryMovement(Base):
             name="ck_inventory_movements_type_valid",
         ),
         CheckConstraint("quantity > 0", name="ck_inventory_movements_quantity_positive"),
-        CheckConstraint(
-            "before_carton_count >= 0",
-            name="ck_inventory_movements_before_nonnegative",
-        ),
-        CheckConstraint(
-            "after_carton_count >= 0",
-            name="ck_inventory_movements_after_nonnegative",
-        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

@@ -309,7 +309,7 @@ export default function ProductsPage() {
     if (check.stockedPacking && !confirmStockedPacking) {
       modal.confirm({
         title: "确认修改有库存包装的装箱数",
-        content: "部分已修改装箱数的包装当前仍有库存，请确认这是对装箱数资料的纠错后再提交。",
+        content: "部分已修改装箱数的包装当前库存不为 0，请确认这是对装箱数资料的纠错后再提交。",
         okText: "确认保存",
         cancelText: "取消",
         onOk: () => submitPageEdits(true),
@@ -591,7 +591,9 @@ export default function ProductsPage() {
               ) : (
                 <span>{formatPackagingLabel(pkg.packing_qty, record.unit)}</span>
               )}
-              <Tag style={{ margin: 0 }}>{pkg.carton_count} 箱</Tag>
+              <Tag color={pkg.carton_count < 0 ? "error" : undefined} style={{ margin: 0 }}>
+                {pkg.carton_count} 箱
+              </Tag>
             </div>
           ))}
         </div>
@@ -651,7 +653,9 @@ export default function ProductsPage() {
       key: "total_carton_count",
       width: 96,
       align: "right",
-      render: (val: number) => <strong>{val} 箱</strong>,
+      render: (val: number) => (
+        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
+      ),
     },
     {
       title: "备注",
@@ -726,12 +730,7 @@ export default function ProductsPage() {
             <Button
               type="link"
               size="small"
-              disabled={
-                pageEditMode ||
-                batchMode ||
-                !record.is_active ||
-                record.total_carton_count <= 0
-              }
+              disabled={pageEditMode || batchMode || !record.is_active}
               onClick={() => setMovementModal({ open: true, mode: "OUT", product: record })}
             >
               出库

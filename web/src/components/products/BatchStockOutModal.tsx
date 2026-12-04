@@ -106,7 +106,7 @@ export default function BatchStockOutModal({
       if (qty === undefined || qty === null || qty === 0) {
         continue;
       }
-      if (!row.isActive || !Number.isSafeInteger(qty) || qty < 0 || qty > row.cartonCount) {
+      if (!row.isActive || !Number.isSafeInteger(qty) || qty < 0) {
         invalid = true;
         continue;
       }
@@ -181,31 +181,31 @@ export default function BatchStockOutModal({
       key: "cartonCount",
       width: 90,
       align: "right",
-      render: (val: number) => `${val} 箱`,
+      render: (val: number) => (
+        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
+      ),
     },
     {
       title: "出库箱数",
       key: "quantity",
       width: 130,
       render: (_v, row) => {
-        const disabled = !row.isActive || row.cartonCount <= 0;
+        const disabled = !row.isActive;
         const val = quantities[row.packagingId] ?? null;
-        const over = val !== null && val > row.cartonCount;
+        const after = val !== null && val > 0 ? row.cartonCount - val : null;
         return (
           <div>
             <InputNumber
               min={0}
-              max={row.cartonCount}
               precision={0}
               disabled={disabled}
-              status={over ? "error" : undefined}
               value={val}
               onChange={(next) =>
                 setQuantities((prev) => ({ ...prev, [row.packagingId]: next }))
               }
             />
-            {over && (
-              <div style={{ color: "#cf1322", fontSize: 11 }}>超出库存</div>
+            {after !== null && after < 0 && (
+              <div style={{ color: "#d46b08", fontSize: 11 }}>出库后 {after} 箱</div>
             )}
           </div>
         );

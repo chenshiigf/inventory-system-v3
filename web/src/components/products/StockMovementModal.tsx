@@ -49,8 +49,14 @@ export default function StockMovementModal({
   }
 
   const selectedPackaging = product.packagings.find((p) => p.id === packagingId) ?? null;
-  const availableOutPackagings = product.packagings.filter((p) => p.carton_count > 0);
-  const noStockForOut = mode === "OUT" && availableOutPackagings.length === 0;
+  const projectedAfterOut =
+    mode === "OUT" &&
+    selectedPackaging &&
+    quantity !== null &&
+    Number.isSafeInteger(quantity) &&
+    quantity > 0
+      ? selectedPackaging.carton_count - quantity
+      : null;
 
   async function handleOk() {
     if (!product) return;
@@ -66,11 +72,6 @@ export default function StockMovementModal({
       }
     } else if (!packagingId) {
       setError("请选择包装规格。");
-      return;
-    }
-
-    if (mode === "OUT" && selectedPackaging && quantity > selectedPackaging.carton_count) {
-      setError(`当前包装库存仅剩 ${selectedPackaging.carton_count} 箱，不能负库存出库。`);
       return;
     }
 
@@ -99,13 +100,16 @@ export default function StockMovementModal({
       okText={mode === "IN" ? "确认入库" : "确认出库"}
       cancelText="取消"
       confirmLoading={submitting}
-      okButtonProps={{ disabled: noStockForOut }}
       onCancel={onCancel}
       onOk={() => void handleOk()}
     >
       <div style={{ display: "grid", gap: 12 }}>
-        {noStockForOut && (
-          <Alert type="warning" showIcon message="该商品所有包装当前库存均为 0 箱，无法出库。" />
+        {projectedAfterOut !== null && projectedAfterOut < 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            message={`出库后该包装库存将为 ${projectedAfterOut} 箱（负库存）。`}
+          />
         )}
         {error && <Alert type="error" showIcon message={error} />}
 
@@ -139,7 +143,6 @@ export default function StockMovementModal({
               value={packagingId}
               options={product.packagings.map((p) => ({
                 value: p.id,
-                disabled: mode === "OUT" && p.carton_count <= 0,
                 label: `${formatPackagingLabel(p.packing_qty, product.unit)}（当前 ${p.carton_count} 箱）`,
               }))}
               onChange={(val) => setPackagingId(val)}
@@ -154,7 +157,6 @@ export default function StockMovementModal({
           <InputNumber
             style={{ width: "100%" }}
             min={1}
-            max={mode === "OUT" && selectedPackaging ? selectedPackaging.carton_count : undefined}
             precision={0}
             value={quantity}
             onChange={(val) => setQuantity(val)}

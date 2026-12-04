@@ -360,8 +360,8 @@ export default function ProductEditorModal({
               const cannotDeleteReason =
                 packagings.length <= 1
                   ? "至少保留 1 个包装规格"
-                  : row.cartonCount > 0
-                    ? "该包装仍有库存，请先盘点调整为 0 再删除"
+                  : row.cartonCount !== 0
+                    ? "该包装当前库存不为 0，请先盘点调整为 0 再删除"
                     : null;
 
               return (

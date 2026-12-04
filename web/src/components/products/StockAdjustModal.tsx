@@ -45,8 +45,8 @@ export default function StockAdjustModal({
       setError("请选择包装规格。");
       return;
     }
-    if (actualCartons === null || !Number.isSafeInteger(actualCartons) || actualCartons < 0) {
-      setError("实际箱数须为非负整数。");
+    if (actualCartons === null || !Number.isSafeInteger(actualCartons)) {
+      setError("实际箱数须为整数。");
       return;
     }
     if (actualCartons === selected.carton_count) {
@@ -113,7 +113,6 @@ export default function StockAdjustModal({
           </div>
           <InputNumber
             style={{ width: "100%" }}
-            min={0}
             precision={0}
             value={actualCartons}
             onChange={(val) => setActualCartons(val)}

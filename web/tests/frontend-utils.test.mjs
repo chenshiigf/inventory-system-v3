@@ -34,6 +34,10 @@ test("parseProductListState defaults and stock_status compatibility", () => {
   assert.equal(zero.stockMin, 0);
   assert.equal(zero.stockMax, 0);
   assert.equal(zero.pageSize, 100);
+
+  const negative = parseProductListState(new URLSearchParams("stock_min=-5&stock_max=-1"));
+  assert.equal(negative.stockMin, -5);
+  assert.equal(negative.stockMax, -1);
 });
 
 test("buildProductListHref and getSafeReturnTo guard open redirects", () => {
@@ -103,6 +107,19 @@ test("prepareProductPageEdit handles minimal diff, cleared size, swap, and stock
     10: { packingQuantities: { 102: "" } },
   });
   assert.ok(emptyMulti.error && emptyMulti.error.includes("不能为空"));
+
+  // Negative-stock packaging also sets stockedPacking confirmation flag
+  const negStockProducts = [
+    {
+      ...products[0],
+      packagings: [{ id: 201, packing_qty: 10, carton_count: -2, sort_order: 0 }],
+    },
+  ];
+  const negEdit = prepareProductPageEdit(negStockProducts, {
+    10: { packingQuantities: { 201: "20" } },
+  });
+  assert.equal(negEdit.error, null);
+  assert.equal(negEdit.stockedPacking, true);
 });
 
 test("formatters convert naive UTC to Beijing time, image URLs, and filenames", () => {

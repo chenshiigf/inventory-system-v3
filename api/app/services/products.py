@@ -315,7 +315,7 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
                 filled_quantities = [qty for qty in quantities.values() if qty is not None]
                 if len(filled_quantities) != len(set(filled_quantities)):
                     raise DomainError(f"商品 {label} 的装箱数不能重复。", status_code=422)
-                if any(row.carton_count > 0 for row, _ in changed_packagings):
+                if any(row.carton_count != 0 for row, _ in changed_packagings):
                     stocked_products.append(label)
 
             if fields or changed_packagings:
@@ -405,12 +405,12 @@ def _update_product_packagings(
         (
             packaging
             for packaging in product.packagings
-            if packaging.id not in incoming_ids and packaging.carton_count > 0
+            if packaging.id not in incoming_ids and packaging.carton_count != 0
         ),
         None,
     )
     if removed_with_stock is not None:
-        raise DomainError("包装规格仍有库存，请先盘点调整为 0 后再删除", status_code=409)
+        raise DomainError("包装规格当前库存不为 0，请先盘点调整为 0 后再删除", status_code=409)
 
     for packaging in existing_by_id.values():
         if packaging.id not in incoming_ids:
