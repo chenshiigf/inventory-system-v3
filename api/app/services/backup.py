@@ -567,10 +567,12 @@ def restore_backup(
     target_path = requested_target.resolve()
     if target_path.parent == target_path:
         raise BackupError("A filesystem root cannot be a restore target.")
+    uploads_target = target_path / "uploads"
     if (
         target_path == backup_path
-        or target_path in backup_path.parents
         or backup_path in target_path.parents
+        or backup_path == uploads_target
+        or uploads_target in backup_path.parents
     ):
         raise BackupError("Restore target and backup directory must not overlap.")
 
