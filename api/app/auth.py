@@ -62,11 +62,7 @@ def verify_session_token(token: str, secret_key: str, *, now: int | None = None)
         return None
     body, signature_text = token.split(".", 1)
     expected = hmac.new(secret_key.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest()
-    try:
-        actual = _b64decode(signature_text)
-    except (ValueError, TypeError):
-        return None
-    if not hmac.compare_digest(actual, expected):
+    if not hmac.compare_digest(signature_text, _b64encode(expected)):
         return None
     try:
         payload = json.loads(_b64decode(body).decode("utf-8"))

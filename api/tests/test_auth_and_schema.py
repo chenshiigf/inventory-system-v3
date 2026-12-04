@@ -134,6 +134,12 @@ def test_session_token_expiry_and_tampering(client: TestClient) -> None:
     tampered = valid[:-1] + ("A" if valid[-1] != "A" else "B")
     assert verify_session_token(tampered, TEST_SECRET_KEY, now=now) is None
 
+    # Explicitly cover base64url trailing-bit malleability (last char 'A' -> 'B').
+    fixed_now = 1796361381
+    fixed_token = create_session_token(TEST_USERNAME, TEST_SECRET_KEY, ttl_seconds=60, now=fixed_now)
+    assert fixed_token.endswith("A")
+    assert verify_session_token(fixed_token[:-1] + "B", TEST_SECRET_KEY, now=fixed_now) is None
+
     client.cookies.set(SESSION_COOKIE_NAME, tampered)
     assert client.get("/api/auth/me").status_code == 401
 
