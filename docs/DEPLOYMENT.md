@@ -14,7 +14,13 @@ cp deploy/.env.example .env
 python3 api/scripts/hash_password.py
 ```
 
-将输出的 `AUTH_PASSWORD_HASH=...` 写入 `.env`，并设置强随机的 `AUTH_SECRET_KEY`（至少 32 字节）与 `AUTH_USERNAME`。
+将输出的哈希值**用单引号包裹**写入 `.env`（防止 Docker Compose 将 `$2b$...` 当作环境变量展开）：
+
+```env
+AUTH_PASSWORD_HASH='$2b$12$...'
+```
+
+并设置强随机的 `AUTH_SECRET_KEY`（至少 32 字节）与 `AUTH_USERNAME`。
 > 本地 HTTP（无 HTTPS）调试时需将 `.env` 中 `COOKIE_SECURE=false`；生产 HTTPS（Cloudflare + Nginx）保持 `COOKIE_SECURE=true`。
 
 ---
