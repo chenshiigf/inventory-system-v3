@@ -58,6 +58,11 @@ class AiToolTraceRead(BaseModel):
     label: str
 
 
+class AiActionProductPreviewRead(BaseModel):
+    product_code: str
+    image_path: str | None = None
+
+
 class AiPendingActionRead(BaseModel):
     action_token: str
     action_type: str
@@ -66,12 +71,35 @@ class AiPendingActionRead(BaseModel):
     summary_lines: list[str]
     warnings: list[str]
     expires_at: str
+    image_path: str | None = None
+    product_previews: list[AiActionProductPreviewRead] = Field(default_factory=list)
+
+
+class AiProductCardPackagingRead(BaseModel):
+    packing_qty: int | None
+    carton_count: int
+
+
+class AiProductCardRead(BaseModel):
+    id: int
+    product_code: str | None
+    original_product_code: str | None
+    is_active: bool
+    image_path: str | None
+    warehouse_name: str | None
+    category_name: str | None
+    size: str
+    unit: str | None
+    price: str | None
+    total_carton_count: int
+    packagings: list[AiProductCardPackagingRead]
 
 
 class AiChatResponse(BaseModel):
     reply: str
     tool_calls: list[AiToolTraceRead]
     pending_actions: list[AiPendingActionRead]
+    referenced_products: list[AiProductCardRead] = Field(default_factory=list)
 
 
 class AiActionConfirmRequest(BaseModel):

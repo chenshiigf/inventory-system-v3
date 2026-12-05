@@ -3,6 +3,7 @@ import { ProtectedRoute } from "@/auth/AuthContext";
 import AppLayout from "@/components/AppLayout";
 import CategoriesPage from "@/pages/CategoriesPage";
 import DashboardPage from "@/pages/DashboardPage";
+import ImportExportPage from "@/pages/ImportExportPage";
 import LoginPage from "@/pages/LoginPage";
 import MovementsPage from "@/pages/MovementsPage";
 import ProductDetailPage from "@/pages/ProductDetailPage";
@@ -25,6 +26,7 @@ export default function App() {
                 <Route path="/products/:id" element={<ProductDetailPage />} />
                 <Route path="/inventory-movements" element={<MovementsPage />} />
                 <Route path="/visual-outbound" element={<VisualOutboundPage />} />
+                <Route path="/import-export" element={<ImportExportPage />} />
                 <Route path="/categories" element={<CategoriesPage />} />
                 <Route path="/warehouses" element={<WarehousesPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

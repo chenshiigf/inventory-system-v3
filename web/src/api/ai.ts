@@ -15,6 +15,11 @@ export interface AiToolTrace {
   label: string;
 }
 
+export interface AiActionProductPreview {
+  product_code: string;
+  image_path: string | null;
+}
+
 export interface AiPendingAction {
   action_token: string;
   action_type: string;
@@ -23,12 +28,35 @@ export interface AiPendingAction {
   summary_lines: string[];
   warnings: string[];
   expires_at: string;
+  image_path?: string | null;
+  product_previews?: AiActionProductPreview[];
+}
+
+export interface AiProductCardPackaging {
+  packing_qty: number | null;
+  carton_count: number;
+}
+
+export interface AiProductCard {
+  id: number;
+  product_code: string | null;
+  original_product_code: string | null;
+  is_active: boolean;
+  image_path: string | null;
+  warehouse_name: string | null;
+  category_name: string | null;
+  size: string;
+  unit: string | null;
+  price: string | null;
+  total_carton_count: number;
+  packagings: AiProductCardPackaging[];
 }
 
 export interface AiChatResponse {
   reply: string;
   tool_calls: AiToolTrace[];
   pending_actions: AiPendingAction[];
+  referenced_products?: AiProductCard[];
 }
 
 export interface AiActionConfirmResponse {

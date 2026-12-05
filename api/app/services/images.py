@@ -47,7 +47,11 @@ def _format_for_filename(original_filename: str | None) -> str | None:
     return None
 
 
-def _encode_main_webp(data: bytes, original_filename: str | None) -> bytes:
+def validate_product_image_bytes(
+    data: bytes,
+    original_filename: str | None = None,
+) -> None:
+    """Validate raw product image bytes without writing to disk."""
     expected_format = _format_for_filename(original_filename)
     if not data:
         raise DomainError("图片文件不能为空。", status_code=400)
@@ -72,7 +76,20 @@ def _encode_main_webp(data: bytes, original_filename: str | None) -> bytes:
                 if getattr(probe, "is_animated", False) or getattr(probe, "n_frames", 1) > 1:
                     raise DomainError("暂不支持动画图片，请上传静态图片。", status_code=415)
                 probe.verify()
+    except DomainError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise DomainError("图片分辨率过大，请缩小图片后重试。", status_code=413) from error
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as error:
+        raise DomainError("无法读取图片内容，请选择有效的 JPG、PNG 或 WEBP 图片。", status_code=400) from error
 
+
+def _encode_main_webp(data: bytes, original_filename: str | None) -> bytes:
+    validate_product_image_bytes(data, original_filename)
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(BytesIO(data)) as source:
                 oriented = ImageOps.exif_transpose(source)
                 oriented.load()

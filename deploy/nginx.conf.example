@@ -18,8 +18,8 @@ server {
     ssl_certificate_key /etc/nginx/ssl/inventory.example.com.key;
     ssl_protocols       TLSv1.2 TLSv1.3;
 
-    # 匹配后端单图最大 10MB 限制并留出表单余量
-    client_max_body_size 20m;
+    # 匹配后端批量带图 ZIP 导入上限（100MB）
+    client_max_body_size 100m;
 
     location / {
         proxy_pass http://127.0.0.1:8102;

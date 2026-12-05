@@ -10,6 +10,7 @@ import {
   MenuUnfoldOutlined,
   RobotOutlined,
   ScanOutlined,
+  SwapOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { Button, Layout, Menu, Tooltip } from "antd";
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { key: "/products", icon: <AppstoreOutlined />, label: "商品库存" },
   { key: "/inventory-movements", icon: <HistoryOutlined />, label: "库存流水" },
   { key: "/visual-outbound", icon: <ScanOutlined />, label: "识图出库" },
+  { key: "/import-export", icon: <SwapOutlined />, label: "导入导出" },
   { key: "/categories", icon: <ApartmentOutlined />, label: "分类管理" },
   { key: "/warehouses", icon: <HomeOutlined />, label: "仓库管理" },
 ];
@@ -41,6 +43,9 @@ function resolveSelectedKey(pathname: string): string {
   }
   if (pathname.startsWith("/visual-outbound")) {
     return "/visual-outbound";
+  }
+  if (pathname.startsWith("/import-export")) {
+    return "/import-export";
   }
   if (pathname.startsWith("/categories")) {
     return "/categories";

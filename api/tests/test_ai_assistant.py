@@ -85,6 +85,7 @@ def _seed_catalog(client: TestClient) -> dict[str, Any]:
             "category_id": child_cat1["id"],
             "warehouse_id": wh1["id"],
             "original_product_code": "OLD-A1",
+            "image_path": "products/0123456789abcdef0123456789abcdef.webp",
             "size": "20cm",
             "unit": "pcs",
             "price": "12.50",
@@ -191,7 +192,8 @@ def test_ai_read_only_tools_multi_round(settings_factory) -> None:
             first_item = search_res["items"][0]
             assert first_item["warehouse_name"] == "一号仓"
             assert first_item["category_name"] == "厨房用品 / 盘子"
-            prod_id = first_item["id"]
+            assert "id" not in first_item
+            prod_code = first_item["product_code"]
             return _tool_response(
                 [
                     {
@@ -199,7 +201,7 @@ def test_ai_read_only_tools_multi_round(settings_factory) -> None:
                         "type": "function",
                         "function": {
                             "name": "get_product_detail",
-                            "arguments": json.dumps({"product_id": prod_id}),
+                            "arguments": json.dumps({"product_code": prod_code}),
                         },
                     }
                 ]
@@ -233,6 +235,13 @@ def test_ai_read_only_tools_multi_round(settings_factory) -> None:
         ]
         assert captured_tool_results[0]["active_product_count"] == 2
         assert len(captured_tool_results[1]["warehouses"]) == 2
+        assert len(body["referenced_products"]) == 1
+        ref = body["referenced_products"][0]
+        assert ref["product_code"] == seed["prod1"]["product_code"]
+        assert ref["image_path"] == "products/0123456789abcdef0123456789abcdef.webp"
+        assert ref["warehouse_name"] == "一号仓"
+        assert ref["category_name"] == "厨房用品 / 盘子"
+        assert ref["packagings"] == [{"packing_qty": 24, "carton_count": 10}]
 
 
 def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> None:
@@ -258,18 +267,23 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
     with _login_client(app) as authed:
         seed = _seed_catalog(authed)
         p1_id = seed["prod1"]["id"]
-        p1_pkg_id = seed["prod1"]["packagings"][0]["id"]
+        p1_code = seed["prod1"]["product_code"]
         p2_id = seed["prod2"]["id"]
-        p2_pkg1_id = seed["prod2"]["packagings"][0]["id"]
+        p2_code = seed["prod2"]["product_code"]
 
         # 1. stock_in (existing + new packing_qty)
         queued_calls.append(
-            ("propose_stock_in", {"product_id": p1_id, "packing_qty": 36, "quantity": 4, "remark": "新规格入库"})
+            ("propose_stock_in", {"product_code": p1_code, "packing_qty": 36, "quantity": 4, "remark": "新规格入库"})
         )
         r1 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "入库"}]})
         assert r1.status_code == 200
         card1 = r1.json()["pending_actions"][0]
         assert card1["action_type"] == "stock_in"
+        assert card1["image_path"] == "products/0123456789abcdef0123456789abcdef.webp"
+        assert card1["product_previews"] == [
+            {"product_code": p1_code, "image_path": "products/0123456789abcdef0123456789abcdef.webp"}
+        ]
+        assert r1.json()["referenced_products"] == []
         # DB untouched before confirm
         assert authed.get(f"/api/products/{p1_id}").json()["total_carton_count"] == 10
         c1 = authed.post("/api/ai/actions/confirm", json={"action_token": card1["action_token"]})
@@ -278,7 +292,7 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
 
         # 2. stock_out (triggers negative stock warning when > 10)
         queued_calls.append(
-            ("propose_stock_out", {"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 12, "remark": "超发测试"})
+            ("propose_stock_out", {"product_code": p1_code, "packing_qty": 24, "quantity": 12, "remark": "超发测试"})
         )
         r2 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
         card2 = r2.json()["pending_actions"][0]
@@ -291,7 +305,7 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
 
         # 3. stock_adjust
         queued_calls.append(
-            ("propose_stock_adjust", {"product_id": p1_id, "product_packaging_id": p1_pkg_id, "actual_carton_count": 6, "remark": "实盘复核"})
+            ("propose_stock_adjust", {"product_code": p1_code, "packing_qty": 24, "actual_carton_count": 6, "remark": "实盘复核"})
         )
         r3 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "盘点"}]})
         card3 = r3.json()["pending_actions"][0]
@@ -306,8 +320,8 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
                 "propose_batch_stock_out",
                 {
                     "items": [
-                        {"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 2},
-                        {"product_id": p2_id, "product_packaging_id": p2_pkg1_id, "quantity": 3},
+                        {"product_code": p1_code, "packing_qty": 24, "quantity": 2},
+                        {"product_code": p2_code, "packing_qty": 12, "quantity": 3},
                     ],
                     "remark": "批量装车",
                 },
@@ -316,6 +330,12 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
         r4 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "批量出库"}]})
         card4 = r4.json()["pending_actions"][0]
         assert card4["action_type"] == "batch_stock_out"
+        assert len(card4["product_previews"]) == 2
+        assert card4["product_previews"][0] == {
+            "product_code": p1_code,
+            "image_path": "products/0123456789abcdef0123456789abcdef.webp",
+        }
+        assert card4["product_previews"][1]["product_code"] == p2_code
         assert authed.get(f"/api/products/{p2_id}").json()["total_carton_count"] == 5
         c4 = authed.post("/api/ai/actions/confirm", json={"action_token": card4["action_token"]})
         assert c4.status_code == 200
@@ -343,11 +363,12 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
         c5 = authed.post("/api/ai/actions/confirm", json={"action_token": card5["action_token"]})
         assert c5.status_code == 200
         p3_id = c5.json()["result"]["product_id"]
+        p3_code = c5.json()["result"]["product_code"]
         assert authed.get(f"/api/products/{p3_id}").json()["original_product_code"] == "NEW-BOWL"
 
         # 6. update_product
         queued_calls.append(
-            ("propose_update_product", {"product_id": p3_id, "price": "9.90", "remark": None})
+            ("propose_update_product", {"product_code": p3_code, "price": "9.90", "remark": None})
         )
         r6 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "改价清备注"}]})
         card6 = r6.json()["pending_actions"][0]
@@ -361,20 +382,22 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
         queued_calls.append(
             (
                 "propose_batch_update_category",
-                {"product_ids": [p1_id, p2_id], "category_id": seed["child_cat2"]["id"]},
+                {"product_codes": [p1_code, p2_code], "category_id": seed["child_cat2"]["id"]},
             )
         )
         r7 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "批量改分类"}]})
         card7 = r7.json()["pending_actions"][0]
+        assert len(card7["product_previews"]) == 2
         c7 = authed.post("/api/ai/actions/confirm", json={"action_token": card7["action_token"]})
         assert c7.status_code == 200
         assert c7.json()["result"] == {"updated_count": 2}
         assert authed.get(f"/api/products/{p1_id}").json()["category_id"] == seed["child_cat2"]["id"]
 
         # 8. set_product_active (deactivate then reactivate)
-        queued_calls.append(("propose_set_product_active", {"product_ids": [p3_id], "is_active": False}))
+        queued_calls.append(("propose_set_product_active", {"product_codes": [p3_code], "is_active": False}))
         r8 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "停用"}]})
         card8 = r8.json()["pending_actions"][0]
+        assert card8["product_previews"] == [{"product_code": p3_code, "image_path": None}]
         c8 = authed.post("/api/ai/actions/confirm", json={"action_token": card8["action_token"]})
         assert c8.status_code == 200
         assert authed.get(f"/api/products/{p3_id}").json()["is_active"] is False
@@ -401,9 +424,10 @@ def test_ai_security_replay_tamper_expiry_and_stock_drift(settings_factory) -> N
     with _login_client(app) as authed:
         seed = _seed_catalog(authed)
         p1_id = seed["prod1"]["id"]
+        p1_code = seed["prod1"]["product_code"]
         p1_pkg_id = seed["prod1"]["packagings"][0]["id"]
 
-        args_json = json.dumps({"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 2})
+        args_json = json.dumps({"product_code": p1_code, "packing_qty": 24, "quantity": 2})
         chat_res = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": args_json}]})
         token = chat_res.json()["pending_actions"][0]["action_token"]
 
@@ -479,12 +503,26 @@ def test_ai_proposal_validation_feedback_and_upstream_errors(settings_factory) -
     with _login_client(app) as authed:
         seed = _seed_catalog(authed)
 
-        # Multi-packaging product without specifying product_packaging_id
-        mode["current"] = ("propose_stock_out", {"product_id": seed["prod2"]["id"], "quantity": 1})
+        # Multi-packaging product without specifying packing_qty
+        mode["current"] = ("propose_stock_out", {"product_code": seed["prod2"]["product_code"], "quantity": 1})
         res1 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
         assert res1.status_code == 200
         assert res1.json()["pending_actions"] == []
         assert "多个包装规格" in seen_tool_errors[-1]
+
+        # Non-existent product_code rejected clearly
+        mode["current"] = ("propose_stock_out", {"product_code": "999999", "quantity": 1})
+        res_missing = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
+        assert res_missing.status_code == 200
+        assert res_missing.json()["pending_actions"] == []
+        assert "不存在" in seen_tool_errors[-1]
+
+        # Invalid packing_qty on multi-packaging product rejected clearly
+        mode["current"] = ("propose_stock_out", {"product_code": seed["prod2"]["product_code"], "packing_qty": 99, "quantity": 1})
+        res_bad_pkg = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
+        assert res_bad_pkg.status_code == 200
+        assert res_bad_pkg.json()["pending_actions"] == []
+        assert "不存在装箱数为 99" in seen_tool_errors[-1]
 
         # Level-1 category rejected gracefully when creating product
         mode["current"] = (

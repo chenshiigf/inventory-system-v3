@@ -24,11 +24,9 @@ from app.services import product_codes
 from app.services.images import delete_unreferenced_image
 
 
-def list_products(
+def build_product_filters(
     db: Session,
     *,
-    page: int = 1,
-    page_size: int = 20,
     search: str | None = None,
     category_id: int | None = None,
     warehouse_id: int | None = None,
@@ -36,12 +34,10 @@ def list_products(
     stock_status: Literal["all", "in_stock", "zero"] = "all",
     stock_min: int | None = None,
     stock_max: int | None = None,
-) -> ProductListRead:
+) -> list:
     if stock_min is not None and stock_max is not None and stock_min > stock_max:
         raise DomainError("最少箱数不能大于最多箱数", status_code=422)
 
-    statement = select(Product).options(selectinload(Product.packagings))
-    count_statement = select(func.count(Product.id))
     filters = []
 
     normalized_search = search.strip() if search else ""
@@ -90,6 +86,35 @@ def list_products(
     elif stock_status == "zero":
         filters.append(total_stock == 0)
 
+    return filters
+
+
+def list_products(
+    db: Session,
+    *,
+    page: int = 1,
+    page_size: int = 20,
+    search: str | None = None,
+    category_id: int | None = None,
+    warehouse_id: int | None = None,
+    product_status: Literal["active", "inactive", "all"] = "active",
+    stock_status: Literal["all", "in_stock", "zero"] = "all",
+    stock_min: int | None = None,
+    stock_max: int | None = None,
+) -> ProductListRead:
+    filters = build_product_filters(
+        db,
+        search=search,
+        category_id=category_id,
+        warehouse_id=warehouse_id,
+        product_status=product_status,
+        stock_status=stock_status,
+        stock_min=stock_min,
+        stock_max=stock_max,
+    )
+
+    statement = select(Product).options(selectinload(Product.packagings))
+    count_statement = select(func.count(Product.id))
     if filters:
         statement = statement.where(*filters)
         count_statement = count_statement.where(*filters)

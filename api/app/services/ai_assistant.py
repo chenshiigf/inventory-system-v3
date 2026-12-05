@@ -178,12 +178,12 @@ def _build_system_prompt() -> str:
         "你是「库存系统 v3」的 AI 助手，用简洁准确的中文帮助用户查询库存、流水和准备出入库/商品操作。\n"
         f"当前北京时间：{now_beijing.strftime('%Y-%m-%d %H:%M')}（{weekday}）。\n"
         "核心业务规则：\n"
-        "1. 商品有系统编号 product_code（如 250001、261201）与可选原货号 original_product_code；数据库主键 id 仅用于调用工具参数，回答用户时严禁把 id 当作商品编号。\n"
+        "1. 商品统一通过系统编号 product_code（如 250001、261201）唯一标识，多包装规格通过 packing_qty（每箱装箱数）区分；严禁猜测或编造任何编号、仓库或分类名称。\n"
         "2. 商品必须归属「二级分类」（不能直接挂在一级分类下）和某个「仓库」，库存按「包装规格（装箱数/箱）的箱数」记账。\n"
-        "3. 严禁编造或猜测任何字段：仓库名、分类名必须直接取工具返回的 warehouse_name 和 category_name；若手头只有 ID 没有名称，必须先调用只读工具查询后再回答。\n"
-        "4. 所有写操作（propose_* 工具）都只会生成待确认卡片，不会直接改动数据库。若货号匹配多个商品、商品有多个包装规格且用户未指明、或仓库/二级分类不明确，必须先向用户确认，不要瞎猜。\n"
+        "3. 严禁编造或猜测任何字段：仓库名、分类名必须直接取工具返回的 warehouse_name 和 category_name；若信息缺失或不确定，必须先调用只读工具查询后再回答或操作。\n"
+        "4. 所有写操作（propose_* 工具）都只会生成待确认卡片，不会直接改动数据库。只要目标商品、包装规格（单包装可省略）和数量已经明确，必须在同一轮直接调用对应的 propose_* 工具生成卡片，严禁只口头回复「我将为您生成卡片」却不调用工具；若货号匹配多个商品、多包装未指明或参数不明确，必须先向用户确认。\n"
         "5. 回复使用简洁自然的纯文本（可用「- 」或数字换行分段），不要使用 Markdown 标记（如 **、``、#）。\n"
-        "6. 成功生成待确认卡片后，用简洁的一两句话总结操作并提示用户核对下方卡片后点击「确认执行」。"
+        "6. 成功生成待确认卡片后，回复内容必须严格依据工具返回的 summary_lines 和 warnings 总结，严禁沿用旧对话记忆编造或改写商品编号与箱数，并提示用户核对下方卡片后点击「确认执行」。"
     )
 
 
@@ -246,6 +246,7 @@ def run_chat(
     tool_traces: list[dict[str, str]] = []
     seen_traces: set[str] = set()
     pending_actions: list[dict[str, Any]] = []
+    queried_product_cards: dict[str, dict[str, Any]] = {}
 
     with httpx.Client(timeout=settings.ai_timeout_seconds, transport=http_transport) as client:
         for _ in range(MAX_TOOL_ROUNDS):
@@ -260,6 +261,11 @@ def run_chat(
                     "reply": reply,
                     "tool_calls": tool_traces,
                     "pending_actions": pending_actions,
+                    "referenced_products": _select_referenced_products(
+                        reply,
+                        queried_product_cards,
+                        pending_actions,
+                    ),
                 }
 
             for call in raw_tool_calls:
@@ -283,6 +289,7 @@ def run_chat(
                         tool_traces=tool_traces,
                         seen_traces=seen_traces,
                         pending_actions=pending_actions,
+                        queried_product_cards=queried_product_cards,
                     )
 
                 conversation.append(
@@ -293,11 +300,52 @@ def run_chat(
                     }
                 )
 
+    fallback_reply = "本次查询或操作步骤较多，已先为你整理当前进度；请补充更具体的条件后继续。"
     return {
-        "reply": "本次查询或操作步骤较多，已先为你整理当前进度；请补充更具体的条件后继续。",
+        "reply": fallback_reply,
         "tool_calls": tool_traces,
         "pending_actions": pending_actions,
+        "referenced_products": _select_referenced_products(
+            fallback_reply,
+            queried_product_cards,
+            pending_actions,
+        ),
     }
+
+
+def _select_referenced_products(
+    reply: str,
+    queried_cards: dict[str, dict[str, Any]],
+    pending_actions: list[dict[str, Any]],
+    *,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    if not queried_cards:
+        return []
+    action_codes = {
+        preview["product_code"]
+        for action in pending_actions
+        for preview in action.get("product_previews", [])
+        if preview.get("product_code")
+    }
+    candidates = [
+        card
+        for key, card in queried_cards.items()
+        if (card.get("product_code") or key) not in action_codes
+    ]
+    if not candidates:
+        return []
+
+    matched = [
+        card
+        for card in candidates
+        if card.get("product_code") and card["product_code"] in reply
+    ]
+    if matched:
+        return matched[:limit]
+    if not pending_actions and len(candidates) <= 4:
+        return candidates[:limit]
+    return []
 
 
 def _dispatch_tool(
@@ -309,6 +357,7 @@ def _dispatch_tool(
     tool_traces: list[dict[str, str]],
     seen_traces: set[str],
     pending_actions: list[dict[str, Any]],
+    queried_product_cards: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     if tool_name in ai_tools.READ_TOOL_NAMES:
         if tool_name not in seen_traces:
@@ -320,7 +369,12 @@ def _dispatch_tool(
                 }
             )
         try:
-            return ai_tools.execute_read_tool(db, tool_name, args)
+            return ai_tools.execute_read_tool(
+                db,
+                tool_name,
+                args,
+                product_cards=queried_product_cards,
+            )
         except DomainError as exc:
             return {"error": str(exc.detail)}
 
@@ -343,6 +397,8 @@ def _dispatch_tool(
                 "summary_lines": proposal.summary_lines,
                 "warnings": proposal.warnings,
                 "expires_at": expires_at,
+                "image_path": proposal.image_path,
+                "product_previews": proposal.product_previews,
             }
         )
         return {

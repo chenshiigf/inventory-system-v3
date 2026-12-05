@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -75,6 +75,8 @@ class ActionProposal:
     warnings: list[str]
     payload: dict[str, Any]
     snapshots: list[dict[str, int]]
+    image_path: str | None = None
+    product_previews: list[dict[str, str | None]] = field(default_factory=list)
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -128,13 +130,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_product_detail",
-            "description": "根据商品 ID 获取单个商品的完整属性、仓库/分类名称及全部包装规格明细。",
+            "description": "根据商品系统编号（如 251110、261201）获取单个商品的完整属性、仓库/分类名称及全部包装规格明细。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_id": {"type": "integer", "minimum": 1},
+                    "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
                 },
-                "required": ["product_id"],
+                "required": ["product_code"],
                 "additionalProperties": False,
             },
         },
@@ -147,8 +149,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "search": {"type": "string", "description": "按系统货号或原货号搜索。"},
-                    "product_id": {"type": "integer", "minimum": 1},
+                    "search": {"type": "string", "description": "按系统货号或原货号模糊搜索。"},
+                    "product_code": {"type": "string", "description": "精确筛选指定系统编号的流水。"},
                     "movement_type": {"type": "string", "enum": ["IN", "OUT", "ADJUST"]},
                     "warehouse_id": {"type": "integer", "minimum": 1},
                     "start_date": {"type": "string", "description": "开始日期 YYYY-MM-DD（北京时间）。"},
@@ -164,17 +166,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "propose_stock_in",
-            "description": "生成【商品入库】待确认操作卡片（不会直接改库）。支持指定已有包装 ID 或填写装箱数（可新建包装规格）。",
+            "description": "生成【商品入库】待确认操作卡片（不会直接改库）。必须传入准确的系统编号 product_code；单包装可省略 packing_qty，多包装或新增包装需填写装箱数。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_id": {"type": "integer", "minimum": 1},
+                    "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
                     "quantity": {"type": "integer", "minimum": 1, "description": "入库箱数，正整数。"},
-                    "product_packaging_id": {"type": "integer", "minimum": 1, "description": "已有包装规格 ID。"},
-                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（匹配已有或新增包装）。"},
+                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（匹配已有或新增包装，单包装可省略）。"},
                     "remark": {"type": "string", "description": "入库备注。"},
                 },
-                "required": ["product_id", "quantity"],
+                "required": ["product_code", "quantity"],
                 "additionalProperties": False,
             },
         },
@@ -183,16 +184,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "propose_stock_out",
-            "description": "生成【商品出库】待确认操作卡片（不会直接改库）。多包装商品需指定包装规格。",
+            "description": "生成【商品出库】待确认操作卡片（不会直接改库）。必须传入准确的系统编号 product_code；多包装商品需指定 packing_qty。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_id": {"type": "integer", "minimum": 1},
+                    "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
                     "quantity": {"type": "integer", "minimum": 1, "description": "出库箱数，正整数。"},
-                    "product_packaging_id": {"type": "integer", "minimum": 1, "description": "已有包装规格 ID。"},
+                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装商品必填，单包装可省略）。"},
                     "remark": {"type": "string", "description": "出库备注。"},
                 },
-                "required": ["product_id", "quantity"],
+                "required": ["product_code", "quantity"],
                 "additionalProperties": False,
             },
         },
@@ -201,16 +202,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "propose_stock_adjust",
-            "description": "生成【盘点调整】待确认操作卡片（不会直接改库），将指定包装库存调整为实盘箱数，必须填写调整原因。",
+            "description": "生成【盘点调整】待确认操作卡片（不会直接改库），将指定商品的包装库存调整为实盘箱数，必须填写调整原因。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_id": {"type": "integer", "minimum": 1},
+                    "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
                     "actual_carton_count": {"type": "integer", "description": "盘点后的实际箱数（可为 0 或整数）。"},
                     "remark": {"type": "string", "description": "盘点调整原因（必填）。"},
-                    "product_packaging_id": {"type": "integer", "minimum": 1, "description": "包装规格 ID（单包装可省略）。"},
+                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装商品必填，单包装可省略）。"},
                 },
-                "required": ["product_id", "actual_carton_count", "remark"],
+                "required": ["product_code", "actual_carton_count", "remark"],
                 "additionalProperties": False,
             },
         },
@@ -229,11 +230,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "items": {
                             "type": "object",
                             "properties": {
-                                "product_id": {"type": "integer", "minimum": 1},
-                                "product_packaging_id": {"type": "integer", "minimum": 1},
+                                "product_code": {"type": "string", "description": "商品系统编号。"},
+                                "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装必填）。"},
                                 "quantity": {"type": "integer", "minimum": 1},
                             },
-                            "required": ["product_id", "quantity"],
+                            "required": ["product_code", "quantity"],
                             "additionalProperties": False,
                         },
                     },
@@ -278,7 +279,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_id": {"type": "integer", "minimum": 1},
+                    "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
                     "category_id": {"type": "integer", "minimum": 1, "description": "二级分类 ID。"},
                     "warehouse_id": {"type": "integer", "minimum": 1},
                     "original_product_code": {"type": ["string", "null"]},
@@ -287,7 +288,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "price": {"type": ["number", "string", "null"]},
                     "remark": {"type": ["string", "null"]},
                 },
-                "required": ["product_id"],
+                "required": ["product_code"],
                 "additionalProperties": False,
             },
         },
@@ -300,15 +301,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_ids": {
+                    "product_codes": {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": 100,
-                        "items": {"type": "integer", "minimum": 1},
+                        "items": {"type": "string"},
+                        "description": "要修改分类的商品系统编号列表。",
                     },
                     "category_id": {"type": "integer", "minimum": 1, "description": "目标二级分类 ID。"},
                 },
-                "required": ["product_ids", "category_id"],
+                "required": ["product_codes", "category_id"],
                 "additionalProperties": False,
             },
         },
@@ -321,20 +323,27 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "product_ids": {
+                    "product_codes": {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": 100,
-                        "items": {"type": "integer", "minimum": 1},
+                        "items": {"type": "string"},
+                        "description": "要启用或停用的商品系统编号列表。",
                     },
                     "is_active": {"type": "boolean", "description": "true 为启用，false 为停用。"},
                 },
-                "required": ["product_ids", "is_active"],
+                "required": ["product_codes", "is_active"],
                 "additionalProperties": False,
             },
         },
     },
 ]
+
+
+def _require_product_code(value: Any, field_name: str = "product_code") -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise DomainError(f"参数 {field_name} 必须是非空商品编号字符串。", status_code=422)
+    return value.strip()
 
 
 def _require_strict_int(value: Any, field_name: str, *, minimum: int | None = None) -> int:
@@ -439,7 +448,6 @@ def _serialize_product(
     category_paths: dict[int, str],
 ) -> dict[str, Any]:
     return {
-        "id": product.id,
         "product_code": product.product_code,
         "original_product_code": product.original_product_code,
         "is_active": product.is_active,
@@ -462,7 +470,6 @@ def _serialize_product(
         "total_carton_count": product.total_carton_count,
         "packagings": [
             {
-                "id": pkg.id,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
             }
@@ -471,7 +478,51 @@ def _serialize_product(
     }
 
 
-def _load_product_with_relations(db: Session, product_id: int) -> Product:
+def _make_product_preview(product: Product) -> dict[str, str | None]:
+    return {
+        "product_code": product.product_code or f"#{product.id}",
+        "image_path": product.image_path,
+    }
+
+
+def _serialize_product_card(
+    product: Product,
+    *,
+    warehouse_names: dict[int, str],
+    category_paths: dict[int, str],
+) -> dict[str, Any]:
+    return {
+        "id": product.id,
+        "product_code": product.product_code,
+        "original_product_code": product.original_product_code,
+        "is_active": product.is_active,
+        "image_path": product.image_path,
+        "warehouse_name": (
+            warehouse_names.get(product.warehouse_id)
+            if product.warehouse_id is not None
+            else None
+        ),
+        "category_name": (
+            category_paths.get(product.category_id)
+            if product.category_id is not None
+            else None
+        ),
+        "size": product.size,
+        "unit": product.unit,
+        "price": str(product.price) if product.price is not None else None,
+        "total_carton_count": product.total_carton_count,
+        "packagings": [
+            {
+                "packing_qty": pkg.packing_qty,
+                "carton_count": pkg.carton_count,
+            }
+            for pkg in product.packagings
+        ],
+    }
+
+
+def _load_product_by_code(db: Session, product_code: str) -> Product:
+    code = product_code.strip()
     product = db.scalar(
         select(Product)
         .options(
@@ -479,18 +530,45 @@ def _load_product_with_relations(db: Session, product_id: int) -> Product:
             joinedload(Product.warehouse),
             joinedload(Product.category),
         )
-        .where(Product.id == product_id)
+        .where(Product.product_code == code)
     )
     if product is None:
-        raise DomainError(f"商品 ID {product_id} 不存在。", status_code=404)
+        raise DomainError(
+            f"商品编号 {code} 不存在，请先调用 search_products 核实准确的系统编号。",
+            status_code=404,
+        )
     return product
+
+
+def _load_products_by_codes(db: Session, product_codes: list[str]) -> list[Product]:
+    unique_codes = list(dict.fromkeys(code.strip() for code in product_codes))
+    products = list(
+        db.scalars(
+            select(Product)
+            .options(
+                selectinload(Product.packagings),
+                joinedload(Product.warehouse),
+                joinedload(Product.category),
+            )
+            .where(Product.product_code.in_(unique_codes))
+            .order_by(*product_service.product_codes.product_code_ordering())
+        ).all()
+    )
+    found_codes = {product.product_code for product in products if product.product_code}
+    missing = [code for code in unique_codes if code not in found_codes]
+    if missing:
+        raise DomainError(
+            f"以下商品编号不存在：{', '.join(missing)}",
+            status_code=404,
+        )
+    return products
 
 
 def _describe_packagings(product: Product) -> str:
     if not product.packagings:
         return "暂无包装规格"
     parts = [
-        f"ID {pkg.id}（{_format_packaging_label(pkg.packing_qty, product.unit)}，当前 {pkg.carton_count} 箱）"
+        f"{_format_packaging_label(pkg.packing_qty, product.unit)}（当前 {pkg.carton_count} 箱）"
         for pkg in product.packagings
     ]
     return "、".join(parts)
@@ -499,13 +577,13 @@ def _describe_packagings(product: Product) -> str:
 def _resolve_existing_packaging(
     product: Product,
     *,
-    product_packaging_id: int | None,
+    packing_qty: int | None,
 ) -> ProductPackaging:
-    if product_packaging_id is not None:
-        match = next((row for row in product.packagings if row.id == product_packaging_id), None)
+    if packing_qty is not None:
+        match = next((row for row in product.packagings if row.packing_qty == packing_qty), None)
         if match is None:
             raise DomainError(
-                f"包装 ID {product_packaging_id} 不属于商品 {_format_product_label(product)}。"
+                f"商品 {_format_product_label(product)} 不存在装箱数为 {packing_qty} 的包装规格。"
                 f"可选包装：{_describe_packagings(product)}",
                 status_code=422,
             )
@@ -515,7 +593,7 @@ def _resolve_existing_packaging(
     if not product.packagings:
         raise DomainError(f"商品 {_format_product_label(product)} 暂无任何包装规格。", status_code=409)
     raise DomainError(
-        f"商品 {_format_product_label(product)} 有多个包装规格，请先确认要操作哪一个："
+        f"商品 {_format_product_label(product)} 有多个包装规格，请先确认要操作哪一个（传 packing_qty）："
         f"{_describe_packagings(product)}",
         status_code=422,
     )
@@ -538,7 +616,30 @@ def _warehouse_display_name(db: Session, warehouse_id: int) -> str:
     return warehouse.name
 
 
-def execute_read_tool(db: Session, name: str, args: dict[str, Any]) -> dict[str, Any]:
+def _record_product_card(
+    product_cards: dict[str, dict[str, Any]] | None,
+    product: Product,
+    *,
+    warehouse_names: dict[int, str],
+    category_paths: dict[int, str],
+) -> None:
+    if product_cards is None:
+        return
+    key = product.product_code or f"#{product.id}"
+    product_cards[key] = _serialize_product_card(
+        product,
+        warehouse_names=warehouse_names,
+        category_paths=category_paths,
+    )
+
+
+def execute_read_tool(
+    db: Session,
+    name: str,
+    args: dict[str, Any],
+    *,
+    product_cards: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Execute one whitelisted read-only tool against existing service functions."""
     if name == "get_dashboard_summary":
         summary = dashboard_service.get_dashboard_summary(db)
@@ -575,6 +676,13 @@ def execute_read_tool(db: Session, name: str, args: dict[str, Any]) -> dict[str,
             stock_max=_optional_strict_int(args.get("stock_max"), "stock_max"),
         )
         warehouse_names, category_paths = _build_lookup_maps(db)
+        for item in result.items:
+            _record_product_card(
+                product_cards,
+                item,
+                warehouse_names=warehouse_names,
+                category_paths=category_paths,
+            )
         return {
             "total": result.total,
             "page": result.page,
@@ -590,9 +698,15 @@ def execute_read_tool(db: Session, name: str, args: dict[str, Any]) -> dict[str,
         }
 
     if name == "get_product_detail":
-        product_id = _require_strict_int(args.get("product_id"), "product_id", minimum=1)
-        product = product_service.get_product_detail(db, product_id)
+        product_code = _require_product_code(args.get("product_code"))
+        product = _load_product_by_code(db, product_code)
         warehouse_names, category_paths = _build_lookup_maps(db)
+        _record_product_card(
+            product_cards,
+            product,
+            warehouse_names=warehouse_names,
+            category_paths=category_paths,
+        )
         return _serialize_product(
             product,
             warehouse_names=warehouse_names,
@@ -606,17 +720,43 @@ def execute_read_tool(db: Session, name: str, args: dict[str, Any]) -> dict[str,
         if movement_type is not None and movement_type not in {"IN", "OUT", "ADJUST"}:
             raise DomainError("movement_type 参数无效。", status_code=422)
 
+        resolved_product_id: int | None = None
+        if args.get("product_code") is not None:
+            resolved_product_id = _load_product_by_code(
+                db, _require_product_code(args.get("product_code"))
+            ).id
+
         result = inventory_service.list_inventory_movements(
             db,
             page=page,
             page_size=page_size,
-            product_id=_optional_strict_int(args.get("product_id"), "product_id", minimum=1),
+            product_id=resolved_product_id,
             movement_type=movement_type,
             search=args.get("search"),
             warehouse_id=_optional_strict_int(args.get("warehouse_id"), "warehouse_id", minimum=1),
             start_date=_parse_iso_date(args.get("start_date"), "start_date"),
             end_date=_parse_iso_date(args.get("end_date"), "end_date"),
         )
+        if product_cards is not None and result.items:
+            mv_product_ids = list(dict.fromkeys(item.product_id for item in result.items))[:10]
+            mv_products = list(
+                db.scalars(
+                    select(Product)
+                    .options(selectinload(Product.packagings))
+                    .where(Product.id.in_(mv_product_ids))
+                ).all()
+            )
+            by_id = {prod.id: prod for prod in mv_products}
+            warehouse_names, category_paths = _build_lookup_maps(db)
+            for pid in mv_product_ids:
+                prod = by_id.get(pid)
+                if prod is not None:
+                    _record_product_card(
+                        product_cards,
+                        prod,
+                        warehouse_names=warehouse_names,
+                        category_paths=category_paths,
+                    )
         return {
             "total": result.total,
             "page": result.page,
@@ -624,7 +764,6 @@ def execute_read_tool(db: Session, name: str, args: dict[str, Any]) -> dict[str,
             "items": [
                 {
                     "id": item.id,
-                    "product_id": item.product_id,
                     "product_code": item.product_code,
                     "original_product_code": item.original_product_code,
                     "warehouse_id": item.warehouse_id,
@@ -667,15 +806,13 @@ def build_action_proposal(db: Session, name: str, args: dict[str, Any]) -> Actio
 
 
 def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
-    product_id = _require_strict_int(args.get("product_id"), "product_id", minimum=1)
+    product_code = _require_product_code(args.get("product_code"))
     quantity = _require_strict_int(args.get("quantity"), "quantity", minimum=1)
-    product_packaging_id = _optional_strict_int(args.get("product_packaging_id"), "product_packaging_id", minimum=1)
     packing_qty = _optional_strict_int(args.get("packing_qty"), "packing_qty", minimum=1)
     remark = args.get("remark")
 
     try:
         validated = StockMovementCreate(
-            product_packaging_id=product_packaging_id,
             packing_qty=packing_qty,
             quantity=quantity,
             remark=remark,
@@ -683,23 +820,12 @@ def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
-    product = _load_product_with_relations(db, product_id)
+    product = _load_product_by_code(db, product_code)
     if not product.is_active:
         raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
 
     is_new_packaging = False
-    if validated.product_packaging_id is not None:
-        packaging = _resolve_existing_packaging(product, product_packaging_id=validated.product_packaging_id)
-        payload_data = {
-            "product_id": product.id,
-            "product_packaging_id": packaging.id,
-            "packing_qty": None,
-            "quantity": validated.quantity,
-            "remark": validated.remark,
-        }
-        before = packaging.carton_count
-        pkg_label = _format_packaging_label(packaging.packing_qty, product.unit)
-    elif validated.packing_qty is not None:
+    if validated.packing_qty is not None:
         existing = next((row for row in product.packagings if row.packing_qty == validated.packing_qty), None)
         if existing is not None:
             payload_data = {
@@ -723,7 +849,7 @@ def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
             before = 0
             pkg_label = f"{_format_packaging_label(validated.packing_qty, product.unit)}（将新增该包装规格）"
     else:
-        packaging = _resolve_existing_packaging(product, product_packaging_id=None)
+        packaging = _resolve_existing_packaging(product, packing_qty=None)
         payload_data = {
             "product_id": product.id,
             "product_packaging_id": packaging.id,
@@ -753,29 +879,31 @@ def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
         warnings=warnings,
         payload=payload_data,
         snapshots=[],
+        image_path=product.image_path,
+        product_previews=[_make_product_preview(product)],
     )
 
 
 def _propose_stock_out(db: Session, args: dict[str, Any]) -> ActionProposal:
-    product_id = _require_strict_int(args.get("product_id"), "product_id", minimum=1)
+    product_code = _require_product_code(args.get("product_code"))
     quantity = _require_strict_int(args.get("quantity"), "quantity", minimum=1)
-    product_packaging_id = _optional_strict_int(args.get("product_packaging_id"), "product_packaging_id", minimum=1)
+    packing_qty = _optional_strict_int(args.get("packing_qty"), "packing_qty", minimum=1)
     remark = args.get("remark")
 
     try:
         validated = StockMovementCreate(
-            product_packaging_id=product_packaging_id,
+            packing_qty=packing_qty,
             quantity=quantity,
             remark=remark,
         )
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
-    product = _load_product_with_relations(db, product_id)
+    product = _load_product_by_code(db, product_code)
     if not product.is_active:
         raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
 
-    packaging = _resolve_existing_packaging(product, product_packaging_id=validated.product_packaging_id)
+    packaging = _resolve_existing_packaging(product, packing_qty=validated.packing_qty)
     before = packaging.carton_count
     after = before - validated.quantity
     lines = [
@@ -810,19 +938,21 @@ def _propose_stock_out(db: Session, args: dict[str, Any]) -> ActionProposal:
                 "expected_carton_count": before,
             }
         ],
+        image_path=product.image_path,
+        product_previews=[_make_product_preview(product)],
     )
 
 
 def _propose_stock_adjust(db: Session, args: dict[str, Any]) -> ActionProposal:
-    product_id = _require_strict_int(args.get("product_id"), "product_id", minimum=1)
+    product_code = _require_product_code(args.get("product_code"))
     actual_carton_count = _require_strict_int(args.get("actual_carton_count"), "actual_carton_count")
-    product_packaging_id = _optional_strict_int(args.get("product_packaging_id"), "product_packaging_id", minimum=1)
+    packing_qty = _optional_strict_int(args.get("packing_qty"), "packing_qty", minimum=1)
     remark_raw = args.get("remark")
     if not isinstance(remark_raw, str) or not remark_raw.strip():
         raise DomainError("盘点调整必须填写调整原因。", status_code=422)
 
-    product = _load_product_with_relations(db, product_id)
-    packaging = _resolve_existing_packaging(product, product_packaging_id=product_packaging_id)
+    product = _load_product_by_code(db, product_code)
+    packaging = _resolve_existing_packaging(product, packing_qty=packing_qty)
 
     try:
         validated = StockAdjustmentCreate(
@@ -870,6 +1000,8 @@ def _propose_stock_adjust(db: Session, args: dict[str, Any]) -> ActionProposal:
                 "expected_carton_count": before,
             }
         ],
+        image_path=product.image_path,
+        product_previews=[_make_product_preview(product)],
     )
 
 
@@ -886,7 +1018,7 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
 
     resolved_items: list[dict[str, int]] = []
     seen_pairs: set[tuple[int, int]] = set()
-    product_cache: dict[int, Product] = {}
+    product_cache: dict[str, Product] = {}
     lines: list[str] = []
     warnings: list[str] = []
     snapshots: list[dict[str, int]] = []
@@ -895,22 +1027,22 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
     for idx, entry in enumerate(raw_items, start=1):
         if not isinstance(entry, dict):
             raise DomainError(f"第 {idx} 行明细格式无效。", status_code=422)
-        product_id = _require_strict_int(entry.get("product_id"), f"items[{idx}].product_id", minimum=1)
+        product_code = _require_product_code(entry.get("product_code"), f"items[{idx}].product_code")
         quantity = _require_strict_int(entry.get("quantity"), f"items[{idx}].quantity", minimum=1)
-        pkg_id = _optional_strict_int(
-            entry.get("product_packaging_id"),
-            f"items[{idx}].product_packaging_id",
+        packing_qty = _optional_strict_int(
+            entry.get("packing_qty"),
+            f"items[{idx}].packing_qty",
             minimum=1,
         )
 
-        product = product_cache.get(product_id)
+        product = product_cache.get(product_code)
         if product is None:
-            product = _load_product_with_relations(db, product_id)
+            product = _load_product_by_code(db, product_code)
             if not product.is_active:
                 raise DomainError(f"商品 {_format_product_label(product)} 已停用，不能出库。", status_code=409)
-            product_cache[product_id] = product
+            product_cache[product_code] = product
 
-        packaging = _resolve_existing_packaging(product, product_packaging_id=pkg_id)
+        packaging = _resolve_existing_packaging(product, packing_qty=packing_qty)
         pair = (product.id, packaging.id)
         if pair in seen_pairs:
             raise DomainError(f"商品 {_format_product_label(product)} 的同一包装规格重复出现。", status_code=422)
@@ -952,6 +1084,7 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
     if validated.remark:
         summary_lines.append(f"统一备注：{validated.remark}")
 
+    unique_products = list(product_cache.values())
     return ActionProposal(
         action_type="batch_stock_out",
         title="批量出库",
@@ -963,6 +1096,8 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
             "remark": validated.remark,
         },
         snapshots=snapshots,
+        image_path=unique_products[0].image_path if len(unique_products) == 1 else None,
+        product_previews=[_make_product_preview(prod) for prod in unique_products],
     )
 
 
@@ -1038,8 +1173,8 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
 
 
 def _propose_update_product(db: Session, args: dict[str, Any]) -> ActionProposal:
-    product_id = _require_strict_int(args.get("product_id"), "product_id", minimum=1)
-    product = _load_product_with_relations(db, product_id)
+    product_code = _require_product_code(args.get("product_code"))
+    product = _load_product_by_code(db, product_code)
 
     editable_keys = (
         "category_id",
@@ -1116,17 +1251,22 @@ def _propose_update_product(db: Session, args: dict[str, Any]) -> ActionProposal
         warnings=[],
         payload={"product_id": product.id, "updates": effective_payload},
         snapshots=[],
+        image_path=product.image_path,
+        product_previews=[_make_product_preview(product)],
     )
 
 
 def _propose_batch_update_category(db: Session, args: dict[str, Any]) -> ActionProposal:
-    raw_ids = args.get("product_ids")
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise DomainError("product_ids 不能为空。", status_code=422)
-    product_ids = list(
-        dict.fromkeys(_require_strict_int(pid, "product_ids[]", minimum=1) for pid in raw_ids)
+    raw_codes = args.get("product_codes")
+    if not isinstance(raw_codes, list) or not raw_codes:
+        raise DomainError("product_codes 不能为空。", status_code=422)
+    product_codes = list(
+        dict.fromkeys(_require_product_code(code, "product_codes[]") for code in raw_codes)
     )
     category_id = _require_strict_int(args.get("category_id"), "category_id", minimum=1)
+
+    products = _load_products_by_codes(db, product_codes)
+    product_ids = [item.id for item in products]
 
     try:
         validated = ProductBatchCategoryRequest(product_ids=product_ids, category_id=category_id)
@@ -1134,7 +1274,6 @@ def _propose_batch_update_category(db: Session, args: dict[str, Any]) -> ActionP
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
     category_label = _category_display_name(db, validated.category_id)
-    products = product_service.get_products_for_quote(db, validated.product_ids)
     codes = "、".join(_format_product_label(item) for item in products[:8])
     if len(products) > 8:
         codes += f" 等共 {len(products)} 款"
@@ -1150,24 +1289,28 @@ def _propose_batch_update_category(db: Session, args: dict[str, Any]) -> ActionP
         warnings=[],
         payload={"product_ids": validated.product_ids, "category_id": validated.category_id},
         snapshots=[],
+        image_path=products[0].image_path if len(products) == 1 else None,
+        product_previews=[_make_product_preview(prod) for prod in products],
     )
 
 
 def _propose_set_product_active(db: Session, args: dict[str, Any]) -> ActionProposal:
-    raw_ids = args.get("product_ids")
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise DomainError("product_ids 不能为空。", status_code=422)
-    product_ids = list(
-        dict.fromkeys(_require_strict_int(pid, "product_ids[]", minimum=1) for pid in raw_ids)
+    raw_codes = args.get("product_codes")
+    if not isinstance(raw_codes, list) or not raw_codes:
+        raise DomainError("product_codes 不能为空。", status_code=422)
+    product_codes = list(
+        dict.fromkeys(_require_product_code(code, "product_codes[]") for code in raw_codes)
     )
     is_active = _require_bool(args.get("is_active"), "is_active")
+
+    products = _load_products_by_codes(db, product_codes)
+    product_ids = [item.id for item in products]
 
     try:
         validated = ProductBatchIdsRequest(product_ids=product_ids)
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
-    products = product_service.get_products_for_quote(db, validated.product_ids)
     invalid = [item for item in products if item.is_active == is_active]
     action_word = "启用" if is_active else "停用"
     if invalid:
@@ -1193,6 +1336,8 @@ def _propose_set_product_active(db: Session, args: dict[str, Any]) -> ActionProp
         warnings=["停用后商品不能再进行入库或出库操作，但仍可盘点或重新启用。"] if not is_active else [],
         payload={"product_ids": validated.product_ids, "is_active": is_active},
         snapshots=[],
+        image_path=products[0].image_path if len(products) == 1 else None,
+        product_previews=[_make_product_preview(prod) for prod in products],
     )
 
 

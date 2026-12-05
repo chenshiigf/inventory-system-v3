@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from io import BytesIO
+import zipfile
 
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
+from openpyxl.utils.units import pixels_to_EMU
 from PIL import Image
 
 from app.main import create_app
@@ -13,8 +15,29 @@ from app.main import create_app
 
 def _png_bytes() -> bytes:
     buf = BytesIO()
-    Image.new("RGB", (120, 80), color=(40, 90, 180)).save(buf, format="PNG")
+    Image.new("RGB", (800, 600), color=(40, 90, 180)).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _assert_full_res_cell_image(
+    xlsx_bytes: bytes,
+    sheet_name: str,
+    *,
+    expected_pixels: tuple[int, int],
+    expected_display: tuple[int, int],
+) -> None:
+    with zipfile.ZipFile(BytesIO(xlsx_bytes)) as archive:
+        media_names = [name for name in archive.namelist() if name.startswith("xl/media/")]
+        assert media_names
+        for media_name in media_names:
+            with Image.open(BytesIO(archive.read(media_name))) as embedded:
+                assert embedded.size == expected_pixels
+
+    wb = load_workbook(BytesIO(xlsx_bytes))
+    ws = wb[sheet_name]
+    anchor = ws._images[0].anchor
+    assert anchor.to.colOff - anchor._from.colOff == pixels_to_EMU(expected_display[0])
+    assert anchor.to.rowOff - anchor._from.rowOff == pixels_to_EMU(expected_display[1])
 
 
 def test_dashboard_summary_counts_and_distributions(auth_client: TestClient) -> None:
@@ -120,6 +143,12 @@ def test_domestic_and_overseas_quote_export(settings_factory) -> None:
         assert dom_ws["H6"].value == 0
         assert dom_ws["I5"].value == "'=SUM(1,2)"
         assert len(dom_ws._images) == 2
+        _assert_full_res_cell_image(
+            dom_res.content,
+            "报价单",
+            expected_pixels=(800, 600),
+            expected_display=(96, 72),
+        )
 
         # Overseas USD export with configurable title
         ovs_res = client.post(
@@ -145,3 +174,9 @@ def test_domestic_and_overseas_quote_export(settings_factory) -> None:
         assert ovs_ws["L6"].protection.locked is False
         assert ovs_ws["G6"].protection.locked is True
         assert "SUM(I6:I7)" in ovs_ws["K9"].value
+        _assert_full_res_cell_image(
+            ovs_res.content,
+            "Quotation",
+            expected_pixels=(800, 600),
+            expected_display=(96, 72),
+        )

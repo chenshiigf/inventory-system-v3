@@ -13,11 +13,15 @@ import {
   confirmAiAction,
   getAiStatus,
   sendAiChat,
+  type AiActionProductPreview,
   type AiChatMessage,
   type AiPendingAction,
+  type AiProductCard,
   type AiStatus,
   type AiToolTrace,
 } from "@/api/ai";
+import ProductImageThumb from "@/components/ProductImageThumb";
+import { formatPackagingLabel, formatPrice } from "@/lib/formatters";
 
 const STORAGE_KEY = "inventory_v3_ai_chat_v1";
 const MAX_HISTORY_MESSAGES = 30;
@@ -41,6 +45,7 @@ interface ChatEntry {
   role: "user" | "assistant";
   content: string;
   toolCalls?: AiToolTrace[];
+  products?: AiProductCard[];
   actions?: ActionCardState[];
 }
 
@@ -177,6 +182,7 @@ export default function AiAssistantDrawer({
         role: "assistant",
         content: response.reply,
         toolCalls: response.tool_calls,
+        products: response.referenced_products ?? [],
         actions: response.pending_actions.map((action) => ({
           action,
           status: "pending",
@@ -392,6 +398,54 @@ export default function AiAssistantDrawer({
 
             <div className="ai-msg-bubble">{entry.content}</div>
 
+            {entry.role === "assistant" && entry.products && entry.products.length > 0 && (
+              <div className="ai-product-card-list">
+                {entry.products.map((prod) => (
+                  <div key={prod.id} className="ai-product-card">
+                    <ProductImageThumb
+                      imagePath={prod.image_path}
+                      alt={prod.product_code ?? `商品 #${prod.id}`}
+                      size={56}
+                    />
+                    <div className="ai-product-card-body">
+                      <div className="ai-product-card-title">
+                        <Button
+                          type="link"
+                          size="small"
+                          style={{ padding: 0, height: "auto", fontWeight: 600 }}
+                          onClick={() => {
+                            onClose();
+                            navigate(`/products/${prod.id}`);
+                          }}
+                        >
+                          {prod.product_code ?? `#${prod.id}`}
+                        </Button>
+                        {prod.original_product_code && (
+                          <span className="ai-product-card-orig">
+                            原货号 {prod.original_product_code}
+                          </span>
+                        )}
+                        {!prod.is_active && <Tag color="default">已停用</Tag>}
+                      </div>
+                      <div className="ai-product-card-meta">
+                        <span>{prod.warehouse_name ?? "未指定仓库"}</span>
+                        {prod.category_name && <span>· {prod.category_name}</span>}
+                        {prod.size && <span>· {prod.size}</span>}
+                        {prod.price !== null && <span>· {formatPrice(prod.price)}</span>}
+                      </div>
+                      <div className="ai-product-card-pkgs">
+                        {prod.packagings.map((pkg, idx) => (
+                          <Tag key={idx} bordered={false} style={{ marginInlineEnd: 0 }}>
+                            {formatPackagingLabel(pkg.packing_qty, prod.unit)} · {pkg.carton_count} 箱
+                          </Tag>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {entry.actions && entry.actions.length > 0 && (
               <div className="ai-action-list">
                 {entry.actions.map((card) => {
@@ -400,6 +454,14 @@ export default function AiAssistantDrawer({
                   const isCancelled = card.status === "cancelled";
                   const isError = card.status === "error";
                   const isConfirming = confirmingToken === card.action.action_token;
+                  const previews: AiActionProductPreview[] =
+                    card.action.product_previews && card.action.product_previews.length > 0
+                      ? card.action.product_previews
+                      : card.action.image_path
+                        ? [{ product_code: card.action.title, image_path: card.action.image_path }]
+                        : [];
+                  const singlePreview = previews.length === 1 ? previews[0] : null;
+                  const multiPreviews = previews.length > 1 ? previews : [];
 
                   return (
                     <div
@@ -430,11 +492,44 @@ export default function AiAssistantDrawer({
                         )}
                       </div>
 
-                      <ul className="ai-action-lines">
-                        {card.action.summary_lines.map((line, index) => (
-                          <li key={index}>{line}</li>
-                        ))}
-                      </ul>
+                      {multiPreviews.length > 0 && (
+                        <div className="ai-action-preview-strip">
+                          {multiPreviews.slice(0, 8).map((item) => (
+                            <div key={item.product_code} className="ai-action-preview-chip">
+                              <ProductImageThumb
+                                imagePath={item.image_path}
+                                alt={item.product_code}
+                                size={44}
+                              />
+                              <span>{item.product_code}</span>
+                            </div>
+                          ))}
+                          {multiPreviews.length > 8 && (
+                            <Tag bordered={false}>+{multiPreviews.length - 8}</Tag>
+                          )}
+                        </div>
+                      )}
+
+                      <div
+                        style={
+                          singlePreview
+                            ? { display: "flex", gap: 10, alignItems: "flex-start" }
+                            : undefined
+                        }
+                      >
+                        {singlePreview && (
+                          <ProductImageThumb
+                            imagePath={singlePreview.image_path}
+                            alt={singlePreview.product_code}
+                            size={56}
+                          />
+                        )}
+                        <ul className="ai-action-lines" style={{ flex: 1 }}>
+                          {card.action.summary_lines.map((line, index) => (
+                            <li key={index}>{line}</li>
+                          ))}
+                        </ul>
+                      </div>
 
                       {card.action.warnings.length > 0 && isPending && (
                         <Alert

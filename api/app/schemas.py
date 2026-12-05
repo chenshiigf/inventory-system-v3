@@ -548,3 +548,91 @@ class DashboardSummaryRead(BaseModel):
     zero_stock_product_count: int
     category_distribution: list[DashboardCategoryDistributionRead]
     warehouse_distribution: list[DashboardWarehouseDistributionRead]
+
+
+# --- Standardized Data Transfer (JSON / ZIP) ---
+
+
+class DataImportIssueRead(BaseModel):
+    row_index: int | None = None
+    field: str | None = None
+    message: str
+
+
+class DataImportPreviewPackagingRead(BaseModel):
+    packing_qty: int | None
+    carton_count: int
+
+
+class DataImportPreviewItemRead(BaseModel):
+    row_index: int
+    warehouse: str
+    category: str
+    original_product_code: str | None
+    size: str
+    unit: ProductUnit | None
+    price: str | None
+    remark: str | None
+    image: str | None
+    has_image: bool
+    packagings: list[DataImportPreviewPackagingRead]
+    warnings: list[str]
+    errors: list[str]
+
+
+class DataImportPreviewSummaryRead(BaseModel):
+    total_items: int
+    valid_items: int
+    error_items: int
+    packaging_count: int
+    image_count: int
+    total_initial_cartons: int
+    warning_count: int
+
+
+class DataImportPreviewRead(BaseModel):
+    source_type: Literal["zip"]
+    filename: str
+    valid: bool
+    summary: DataImportPreviewSummaryRead
+    items: list[DataImportPreviewItemRead]
+    errors: list[DataImportIssueRead]
+    warnings: list[DataImportIssueRead]
+
+
+class DataImportCommitRead(BaseModel):
+    created_count: int
+    packaging_count: int
+    image_count: int
+    initial_movement_count: int
+    total_initial_cartons: int
+    first_product_code: str | None
+    last_product_code: str | None
+    created_product_codes: list[str]
+
+
+class DataExportSummaryRead(BaseModel):
+    product_count: int
+    packaging_count: int
+    image_count: int
+    total_carton_count: int
+    estimated_image_bytes: int
+
+
+class DataExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["zip"] = "zip"
+    search: str | None = Field(default=None, max_length=100)
+    category_id: CategoryId | None = None
+    warehouse_id: WarehouseId | None = None
+    status: Literal["active", "inactive", "all"] = "active"
+    stock_status: Literal["all", "in_stock", "zero"] = "all"
+    stock_min: int | None = None
+    stock_max: int | None = None
+
+    @model_validator(mode="after")
+    def validate_stock_range(self) -> "DataExportRequest":
+        if self.stock_min is not None and self.stock_max is not None and self.stock_min > self.stock_max:
+            raise ValueError("最少箱数不能大于最多箱数")
+        return self

@@ -325,24 +325,37 @@ def _load_product_image(product: Product, image_root: Path) -> bytes | None:
     if image_path is None:
         return None
     try:
-        return _read_image_as_png(image_path)
+        return _read_image_for_excel(image_path)
     except (Image.DecompressionBombError, OSError, UnidentifiedImageError, ValueError):
         return None
+
+
+def _fit_display_size(width: int, height: int) -> tuple[int, int]:
+    cell_width, cell_height = _IMAGE_CELL
+    max_width = max(1, cell_width - 2 * _IMAGE_PADDING)
+    max_height = max(1, cell_height - 2 * _IMAGE_PADDING)
+    if width <= max_width and height <= max_height:
+        return max(1, width), max(1, height)
+    scale = min(max_width / width, max_height / height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 
 def _add_product_image(worksheet, row_number: int, image_bytes: bytes) -> None:
     excel_image = ExcelImage(BytesIO(image_bytes))
     cell_width, cell_height = _IMAGE_CELL
-    left = (cell_width - excel_image.width) // 2
-    top = (cell_height - excel_image.height) // 2
+    display_width, display_height = _fit_display_size(excel_image.width, excel_image.height)
+    excel_image.width = display_width
+    excel_image.height = display_height
+    left = (cell_width - display_width) // 2
+    top = (cell_height - display_height) // 2
     excel_image.anchor = TwoCellAnchor(
         editAs="twoCell",
         _from=AnchorMarker(col=1, row=row_number - 1, colOff=pixels_to_EMU(left), rowOff=pixels_to_EMU(top)),
         to=AnchorMarker(
             col=1,
             row=row_number - 1,
-            colOff=pixels_to_EMU(left + excel_image.width),
-            rowOff=pixels_to_EMU(top + excel_image.height),
+            colOff=pixels_to_EMU(left + display_width),
+            rowOff=pixels_to_EMU(top + display_height),
         ),
     )
     worksheet.add_image(excel_image)
@@ -369,17 +382,15 @@ def _resolve_image_path(image_root: Path, image_path: str | None) -> Path | None
     return candidate
 
 
-def _read_image_as_png(image_path: Path) -> bytes:
+def _read_image_for_excel(image_path: Path) -> bytes:
     with Image.open(image_path) as source:
         oriented = ImageOps.exif_transpose(source)
         oriented.load()
         has_transparency = "A" in oriented.getbands() or "transparency" in oriented.info
-        normalized = oriented.convert("RGBA" if has_transparency else "RGB")
-        cell_width, cell_height = _IMAGE_CELL
-        normalized.thumbnail(
-            (cell_width - 2 * _IMAGE_PADDING, cell_height - 2 * _IMAGE_PADDING),
-            Image.Resampling.LANCZOS,
-        )
         output = BytesIO()
-        normalized.save(output, format="PNG", optimize=True)
+        if has_transparency:
+            oriented.convert("RGBA").save(output, format="PNG", optimize=True)
+        else:
+            # Full-res PNG is ~5x larger and bloats multi-product .xlsx exports; Excel/WPS support JPEG natively.
+            oriented.convert("RGB").save(output, format="JPEG", quality=88, optimize=True)
         return output.getvalue()

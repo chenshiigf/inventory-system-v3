@@ -29,6 +29,13 @@ def format_code_component(number: int, minimum_width: int = 2) -> str:
 
 def allocate_product_code(db: Session, *, created_at: datetime) -> str:
     """Allocate next YYMMNN code under caller's BEGIN IMMEDIATE transaction."""
+    return allocate_product_codes(db, 1, created_at=created_at)[0]
+
+
+def allocate_product_codes(db: Session, count: int, *, created_at: datetime) -> list[str]:
+    """Atomically allocate `count` sequential YYMMNN codes under BEGIN IMMEDIATE."""
+    if count < 1:
+        raise ValueError("count must be positive")
     if created_at.tzinfo is None:
         raise DomainError("建档时间必须包含时区", status_code=409)
     local_time = created_at.astimezone(BEIJING)
@@ -46,20 +53,25 @@ def allocate_product_code(db: Session, *, created_at: datetime) -> str:
     for code in existing_codes:
         if code and re.fullmatch(r"[0-9]{6,64}", code):
             largest = max(largest, int(code[4:]))
-    if largest + 1 > MAX_SEQUENCE:
+    if largest + count > MAX_SEQUENCE:
         raise DomainError("本月编号流水号超出安全范围", status_code=409)
 
-    statement = insert(ProductCodeMonth).values(period_ym=period, next_sequence=largest + 2)
-    sequence = db.scalar(
+    statement = insert(ProductCodeMonth).values(
+        period_ym=period,
+        next_sequence=largest + count + 1,
+    )
+    start_sequence = db.scalar(
         statement.on_conflict_do_update(
             index_elements=[ProductCodeMonth.period_ym],
-            set_={"next_sequence": func.max(ProductCodeMonth.next_sequence, largest + 1) + 1},
-            where=ProductCodeMonth.next_sequence <= MAX_SEQUENCE,
-        ).returning(ProductCodeMonth.next_sequence - 1)
+            set_={
+                "next_sequence": func.max(ProductCodeMonth.next_sequence, largest + 1) + count
+            },
+            where=ProductCodeMonth.next_sequence <= MAX_SEQUENCE - count + 1,
+        ).returning(ProductCodeMonth.next_sequence - count)
     )
-    if sequence is None:
+    if start_sequence is None:
         raise DomainError("本月编号流水号超出安全范围", status_code=409)
-    return prefix + format_code_component(sequence)
+    return [prefix + format_code_component(start_sequence + offset) for offset in range(count)]
 
 
 def product_code_ordering():

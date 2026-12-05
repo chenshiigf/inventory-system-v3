@@ -7,6 +7,11 @@ import type {
   CategoryRecord,
   CategoryTreeNode,
   DashboardSummary,
+  DataExportPayload,
+  DataExportSummary,
+  DataImportCommitResult,
+  DataImportPreview,
+  DataImportTemplate,
   InventoryMovement,
   InventoryMovementListResponse,
   MovementType,
@@ -320,4 +325,83 @@ export function listInventoryMovements(
   return requestJson<InventoryMovementListResponse>(
     `/api/inventory-movements?${query.toString()}`,
   );
+}
+
+// --- Standardized Data Transfer (JSON / ZIP) ---
+
+export function getDataImportTemplate(): Promise<DataImportTemplate> {
+  return requestJson<DataImportTemplate>("/api/data-transfer/import/template");
+}
+
+export async function downloadDataImportTemplate(): Promise<{ blob: Blob; filename: string }> {
+  const { blob, contentDisposition } = await requestBlob(
+    "/api/data-transfer/import/template?download=true",
+  );
+  return {
+    blob,
+    filename: parseContentDispositionFilename(contentDisposition, "inventory_import_template.zip"),
+  };
+}
+
+export function previewDataImport(file: File): Promise<DataImportPreview> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return requestJson<DataImportPreview>("/api/data-transfer/import/preview", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export function commitDataImport(file: File): Promise<DataImportCommitResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return requestJson<DataImportCommitResult>("/api/data-transfer/import/commit", {
+    method: "POST",
+    body: formData,
+  });
+}
+
+export interface DataExportFilterParams {
+  search?: string;
+  categoryId?: number | null;
+  warehouseId?: number | null;
+  status?: ProductStatus;
+  stockMin?: number | null;
+  stockMax?: number | null;
+}
+
+export function getDataExportSummary(
+  params: DataExportFilterParams = {},
+): Promise<DataExportSummary> {
+  const query = new URLSearchParams();
+  query.set("status", params.status ?? "active");
+  if (params.search?.trim()) {
+    query.set("search", params.search.trim());
+  }
+  if (params.categoryId !== null && params.categoryId !== undefined) {
+    query.set("category_id", String(params.categoryId));
+  }
+  if (params.warehouseId !== null && params.warehouseId !== undefined) {
+    query.set("warehouse_id", String(params.warehouseId));
+  }
+  if (params.stockMin !== null && params.stockMin !== undefined) {
+    query.set("stock_min", String(params.stockMin));
+  }
+  if (params.stockMax !== null && params.stockMax !== undefined) {
+    query.set("stock_max", String(params.stockMax));
+  }
+  return requestJson<DataExportSummary>(`/api/data-transfer/export/summary?${query.toString()}`);
+}
+
+export async function exportDataPackage(
+  payload: DataExportPayload,
+): Promise<{ blob: Blob; filename: string }> {
+  const { blob, contentDisposition } = await requestBlob("/api/data-transfer/export", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return {
+    blob,
+    filename: parseContentDispositionFilename(contentDisposition, "inventory_export.zip"),
+  };
 }

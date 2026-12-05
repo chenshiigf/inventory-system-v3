@@ -237,3 +237,92 @@ export interface InventoryMovementListResponse {
   page: number;
   page_size: number;
 }
+
+export interface DataImportIssue {
+  row_index: number | null;
+  field: string | null;
+  message: string;
+}
+
+export interface DataImportPreviewPackaging {
+  packing_qty: number | null;
+  carton_count: number;
+}
+
+export interface DataImportPreviewItem {
+  row_index: number;
+  warehouse: string;
+  category: string;
+  original_product_code: string | null;
+  size: string;
+  unit: ProductUnit | null;
+  price: string | null;
+  remark: string | null;
+  image: string | null;
+  has_image: boolean;
+  packagings: DataImportPreviewPackaging[];
+  warnings: string[];
+  errors: string[];
+}
+
+export interface DataImportPreviewSummary {
+  total_items: number;
+  valid_items: number;
+  error_items: number;
+  packaging_count: number;
+  image_count: number;
+  total_initial_cartons: number;
+  warning_count: number;
+}
+
+export interface DataImportPreview {
+  source_type: "zip";
+  filename: string;
+  valid: boolean;
+  summary: DataImportPreviewSummary;
+  items: DataImportPreviewItem[];
+  errors: DataImportIssue[];
+  warnings: DataImportIssue[];
+}
+
+export interface DataImportCommitResult {
+  created_count: number;
+  packaging_count: number;
+  image_count: number;
+  initial_movement_count: number;
+  total_initial_cartons: number;
+  first_product_code: string | null;
+  last_product_code: string | null;
+  created_product_codes: string[];
+}
+
+export interface DataExportSummary {
+  product_count: number;
+  packaging_count: number;
+  image_count: number;
+  total_carton_count: number;
+  estimated_image_bytes: number;
+}
+
+export interface DataExportPayload {
+  format: "zip";
+  search?: string | null;
+  category_id?: number | null;
+  warehouse_id?: number | null;
+  status?: ProductStatus;
+  stock_status?: "all" | "in_stock" | "zero";
+  stock_min?: number | null;
+  stock_max?: number | null;
+}
+
+export interface DataImportTemplate {
+  schema_version: number;
+  kind: string;
+  instructions: string[];
+  reference: {
+    warehouses: string[];
+    categories: string[];
+    units: Array<ProductUnit | null>;
+  };
+  items: Array<Record<string, unknown>>;
+}
