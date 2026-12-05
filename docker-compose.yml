@@ -6,7 +6,7 @@ services:
     container_name: inventory-v3
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8102:8102"
+      - "18082:8102"
     env_file:
       - path: .env
         required: false
