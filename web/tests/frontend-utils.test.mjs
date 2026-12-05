@@ -14,6 +14,7 @@ import {
   parseProductListState,
 } from "../src/lib/productListState.ts";
 import { prepareProductPageEdit } from "../src/lib/productPageEdit.ts";
+import { evaluateInventoryConflict } from "../src/lib/visualOutboundMatch.ts";
 
 test("parseProductListState defaults and stock_status compatibility", () => {
   const def = parseProductListState(new URLSearchParams());
@@ -145,4 +146,108 @@ test("formatters convert naive UTC to Beijing time, image URLs, and filenames", 
     }),
     "-3 箱",
   );
+});
+
+test("evaluateInventoryConflict catches bulk unset packing, doubled packing, clearance, and shortages", () => {
+  const baseProd = {
+    product_id: 1,
+    product_code: "250001",
+    original_product_code: null,
+    is_active: true,
+    category_id: 2,
+    category_name: "盘子",
+    warehouse_id: 1,
+    warehouse_name: "一号仓",
+    size: "20cm",
+    unit: "pcs",
+    remark: null,
+    image_path: null,
+  };
+
+  // Exact match + sufficient stock
+  const ok = evaluateInventoryConflict(
+    { ...baseProd, packagings: [{ id: 10, packing_qty: 48, carton_count: 5, sort_order: 0 }] },
+    { cartons: 2, packing_qty: 48, source: "delivery" },
+  );
+  assert.equal(ok.matchedPackaging?.id, 10);
+  assert.equal(ok.effectiveCartons, 2);
+  assert.equal(ok.packingConflict, null);
+  assert.equal(ok.stockShortage, null);
+
+  // Case 1: Bulk unset packing (packing_qty === null) warns and does NOT auto-fill
+  const unsetBulk = evaluateInventoryConflict(
+    { ...baseProd, packagings: [{ id: 12, packing_qty: null, carton_count: 10, sort_order: 0 }] },
+    { cartons: 2, packing_qty: 48, source: "delivery" },
+  );
+  assert.equal(unsetBulk.matchedPackaging?.id, 12);
+  assert.equal(unsetBulk.unsetSystemPacking, true);
+  assert.equal(unsetBulk.effectiveCartons, null);
+
+  // Case 2: Doubled packing (system 24, doc 2x48 -> converts to 4x24) + shortage check on converted 4 cartons
+  const doubled = evaluateInventoryConflict(
+    { ...baseProd, packagings: [{ id: 16, packing_qty: 24, carton_count: 3, sort_order: 0 }] },
+    { cartons: 2, packing_qty: 48, source: "delivery" },
+  );
+  assert.equal(doubled.matchedPackaging?.id, 16);
+  assert.equal(doubled.effectiveCartons, 4);
+  assert.equal(doubled.packingConflict, null);
+  assert.deepEqual(doubled.packingMultiplier, {
+    docCartons: 2,
+    docPackingQty: 48,
+    systemPackingQty: 24,
+    multiplier: 2,
+    convertedCartons: 4,
+  });
+  assert.deepEqual(doubled.stockShortage, { currentCartons: 3, outboundCartons: 4, afterCartons: -1 });
+
+  // Case 3: Clearance / split-carton metadata
+  const clearance = evaluateInventoryConflict(
+    { ...baseProd, packagings: [{ id: 17, packing_qty: 24, carton_count: 12, sort_order: 0 }] },
+    {
+      cartons: 11,
+      packing_qty: 24,
+      source: "delivery",
+      is_clearance: true,
+      is_split_carton: true,
+      raw_text: "10箱×24pcs+1箱×21pcs",
+    },
+  );
+  assert.equal(clearance.effectiveCartons, 11);
+  assert.deepEqual(clearance.clearance, {
+    isSplitCarton: true,
+    docCartons: 11,
+    rawText: "10箱×24pcs+1箱×21pcs",
+    currentCartons: 12,
+  });
+
+  // Non-multiple single packaging conflict must NOT auto-fill (48 vs 36)
+  const singleConflict = evaluateInventoryConflict(
+    { ...baseProd, packagings: [{ id: 11, packing_qty: 36, carton_count: 10, sort_order: 0 }] },
+    { cartons: 2, packing_qty: 48, source: "delivery" },
+  );
+  assert.equal(singleConflict.matchedPackaging, null);
+  assert.equal(singleConflict.effectiveCartons, null);
+  assert.deepEqual(singleConflict.packingConflict, { docPackingQty: 48, systemPackingQtys: [36] });
+
+  // Multi-packaging genuine mismatch (50 is not a multiple of 24 or 36) reports all system packing_qtys
+  const multiConflict = evaluateInventoryConflict(
+    {
+      ...baseProd,
+      packagings: [
+        { id: 13, packing_qty: 24, carton_count: 4, sort_order: 0 },
+        { id: 14, packing_qty: 36, carton_count: 6, sort_order: 1 },
+      ],
+    },
+    { cartons: 2, packing_qty: 50, source: "delivery" },
+  );
+  assert.equal(multiConflict.matchedPackaging, null);
+  assert.deepEqual(multiConflict.packingConflict, { docPackingQty: 50, systemPackingQtys: [24, 36] });
+
+  // Inactive product flagged
+  const inactive = evaluateInventoryConflict(
+    { ...baseProd, is_active: false, packagings: [{ id: 15, packing_qty: 48, carton_count: 10, sort_order: 0 }] },
+    { cartons: 2, packing_qty: 48, source: "delivery" },
+  );
+  assert.equal(inactive.inactive, true);
+  assert.equal(inactive.matchedPackaging, null);
 });

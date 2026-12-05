@@ -8,12 +8,15 @@ import {
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  RobotOutlined,
+  ScanOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { Button, Layout, Menu, Tooltip } from "antd";
 import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "@/auth/AuthContext";
+import AiAssistantDrawer from "@/components/AiAssistantDrawer";
 
 const { Sider, Content } = Layout;
 
@@ -21,6 +24,7 @@ const NAV_ITEMS = [
   { key: "/", icon: <DashboardOutlined />, label: "概览" },
   { key: "/products", icon: <AppstoreOutlined />, label: "商品库存" },
   { key: "/inventory-movements", icon: <HistoryOutlined />, label: "库存流水" },
+  { key: "/visual-outbound", icon: <ScanOutlined />, label: "识图出库" },
   { key: "/categories", icon: <ApartmentOutlined />, label: "分类管理" },
   { key: "/warehouses", icon: <HomeOutlined />, label: "仓库管理" },
 ];
@@ -35,6 +39,9 @@ function resolveSelectedKey(pathname: string): string {
   if (pathname.startsWith("/inventory-movements")) {
     return "/inventory-movements";
   }
+  if (pathname.startsWith("/visual-outbound")) {
+    return "/visual-outbound";
+  }
   if (pathname.startsWith("/categories")) {
     return "/categories";
   }
@@ -46,6 +53,8 @@ function resolveSelectedKey(pathname: string): string {
 
 export default function AppLayout({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [contentVersion, setContentVersion] = useState(0);
   const location = useLocation();
   const navigate = useNavigate();
   const { username, logout } = useAuth();
@@ -113,8 +122,30 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       </Sider>
 
       <Layout className="inventory-main">
-        <Content className="inventory-content">{children}</Content>
+        <Content className="inventory-content">
+          <div key={contentVersion}>{children}</div>
+        </Content>
       </Layout>
+
+      <Tooltip title="打开 AI 库存助手" placement="left">
+        <Button
+          type="primary"
+          shape="round"
+          size="large"
+          icon={<RobotOutlined />}
+          className="ai-fab"
+          aria-label="打开 AI 助手"
+          onClick={() => setAiOpen((prev) => !prev)}
+        >
+          AI 助手
+        </Button>
+      </Tooltip>
+
+      <AiAssistantDrawer
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        onMutated={() => setContentVersion((prev) => prev + 1)}
+      />
     </Layout>
   );
 }

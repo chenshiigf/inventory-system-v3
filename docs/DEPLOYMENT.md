@@ -23,6 +23,32 @@ AUTH_PASSWORD_HASH='$2b$12$...'
 并设置强随机的 `AUTH_SECRET_KEY`（至少 32 字节）与 `AUTH_USERNAME`。
 > 本地 HTTP（无 HTTPS）调试时需将 `.env` 中 `COOKIE_SECURE=false`；生产 HTTPS（Cloudflare + Nginx）保持 `COOKIE_SECURE=true`。
 
+3. （可选）如需启用右下角 **AI 库存助手**，在 `.env` 补充任意 OpenAI 兼容协议配置（未配置 `AI_API_KEY` 时系统正常运行，助手页展示配置提示）：
+
+```env
+# 阿里百炼（推荐，与后续视觉/识图能力共用 Key）
+AI_API_KEY=sk-...
+AI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+AI_MODEL=qwen-plus
+AI_TIMEOUT_SECONDS=60
+# 识图出库视觉与向量模型（可选，以下为默认值）
+# AI_VL_MODEL=qwen3-vl-plus
+# AI_EMBED_MODEL=qwen3-vl-embedding
+# AI_EMBED_ENDPOINT=https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding
+# AI_OUTBOUND_TTL_DAYS=7
+
+# 其他可选服务商示例：
+# DeepSeek: AI_BASE_URL=https://api.deepseek.com/v1  AI_MODEL=deepseek-chat
+# OpenAI:   AI_BASE_URL=https://api.openai.com/v1    AI_MODEL=gpt-4o-mini
+# Ollama:   AI_BASE_URL=http://127.0.0.1:11434/v1    AI_API_KEY=ollama  AI_MODEL=qwen2.5:7b
+```
+
+如已有存量向量索引（如 `xinmao_product_vectors_v1.sqlite`），可执行一次性命令导入至 `data/ai_vectors.sqlite` 避免重复调用向量接口：
+
+```bash
+python api/scripts/import_vectors.py --legacy-db /path/to/xinmao_product_vectors_v1.sqlite --data-dir ./data
+```
+
 ---
 
 ## 2. 存量数据从 v1 无损迁移（上线前执行）

@@ -1,0 +1,508 @@
+"""Tests for OpenAI-compatible AI assistant chat, tools, signed action cards, and safety guards."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Callable
+
+from fastapi.testclient import TestClient
+import httpx
+
+from app.main import create_app
+from app.services.ai_assistant import sign_action_token
+from app.services.ai_tools import ActionProposal
+from tests.conftest import TEST_PASSWORD, TEST_USERNAME
+
+
+def _login_client(app) -> TestClient:
+    client = TestClient(app)
+    res = client.post("/api/auth/login", json={"username": TEST_USERNAME, "password": TEST_PASSWORD})
+    assert res.status_code == 200, res.text
+    return client
+
+
+def _build_ai_app(
+    settings_factory,
+    handler: Callable[[httpx.Request, dict[str, Any]], httpx.Response] | None = None,
+    **setting_overrides,
+):
+    settings = settings_factory(
+        ai_api_key=setting_overrides.pop("ai_api_key", "sk-secret-test-key"),
+        ai_base_url=setting_overrides.pop("ai_base_url", "https://mock.ai.local/v1"),
+        ai_model=setting_overrides.pop("ai_model", "qwen-plus"),
+        **setting_overrides,
+    )
+    app = create_app(settings)
+    if handler is not None:
+
+        def _transport_handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content.decode("utf-8"))
+            return handler(request, payload)
+
+        app.state.ai_http_transport = httpx.MockTransport(_transport_handler)
+    return app
+
+
+def _tool_response(tool_calls: list[dict[str, Any]]) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": tool_calls,
+                    }
+                }
+            ]
+        },
+    )
+
+
+def _text_response(text: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"choices": [{"message": {"role": "assistant", "content": text}}]},
+    )
+
+
+def _seed_catalog(client: TestClient) -> dict[str, Any]:
+    wh1 = client.post("/api/warehouses", json={"name": "一号仓"}).json()
+    wh2 = client.post("/api/warehouses", json={"name": "二号仓"}).json()
+    root_cat = client.post("/api/categories", json={"name": "厨房用品"}).json()
+    child_cat1 = client.post(
+        "/api/categories", json={"name": "盘子", "parent_id": root_cat["id"]}
+    ).json()
+    child_cat2 = client.post(
+        "/api/categories", json={"name": "碗", "parent_id": root_cat["id"]}
+    ).json()
+
+    prod1 = client.post(
+        "/api/products",
+        json={
+            "category_id": child_cat1["id"],
+            "warehouse_id": wh1["id"],
+            "original_product_code": "OLD-A1",
+            "size": "20cm",
+            "unit": "pcs",
+            "price": "12.50",
+            "remark": "热卖盘",
+            "packagings": [{"packing_qty": 24}],
+        },
+    ).json()
+    client.post(
+        f"/api/products/{prod1['id']}/stock/in",
+        json={"product_packaging_id": prod1["packagings"][0]["id"], "quantity": 10, "remark": "初始化"},
+    )
+
+    prod2 = client.post(
+        "/api/products",
+        json={
+            "category_id": child_cat1["id"],
+            "warehouse_id": wh2["id"],
+            "unit": "set",
+            "packagings": [{"packing_qty": 12}, {"packing_qty": 24}],
+        },
+    ).json()
+    client.post(
+        f"/api/products/{prod2['id']}/stock/in",
+        json={"product_packaging_id": prod2["packagings"][0]["id"], "quantity": 5},
+    )
+
+    return {
+        "wh1": wh1,
+        "wh2": wh2,
+        "root_cat": root_cat,
+        "child_cat1": child_cat1,
+        "child_cat2": child_cat2,
+        "prod1": prod1,
+        "prod2": prod2,
+    }
+
+
+def test_ai_auth_and_unconfigured_status(client: TestClient) -> None:
+    assert client.get("/api/ai/status").status_code == 401
+    assert (
+        client.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "hi"}]}).status_code
+        == 401
+    )
+    assert client.post("/api/ai/actions/confirm", json={"action_token": "abc"}).status_code == 401
+
+
+def test_ai_disabled_without_api_key(app) -> None:
+    with _login_client(app) as authed:
+        status_res = authed.get("/api/ai/status")
+        assert status_res.status_code == 200
+        assert status_res.json() == {"enabled": False, "model": None}
+
+        chat_res = authed.post(
+            "/api/ai/chat",
+            json={"messages": [{"role": "user", "content": "看看概览"}]},
+        )
+        assert chat_res.status_code == 503
+
+
+def test_ai_read_only_tools_multi_round(settings_factory) -> None:
+    captured_tool_results: list[dict[str, Any]] = []
+    round_counter = {"count": 0}
+
+    def handler(request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer sk-secret-test-key"
+        assert str(request.url) == "https://mock.ai.local/v1/chat/completions"
+        round_counter["count"] += 1
+        step = round_counter["count"]
+        if step == 1:
+            return _tool_response(
+                [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "get_dashboard_summary", "arguments": "{}"},
+                    },
+                    {
+                        "id": "call_2",
+                        "type": "function",
+                        "function": {"name": "list_warehouses_and_categories", "arguments": "{}"},
+                    },
+                ]
+            )
+        if step == 2:
+            for msg in payload["messages"]:
+                if msg.get("role") == "tool":
+                    captured_tool_results.append(json.loads(msg["content"]))
+            return _tool_response(
+                [
+                    {
+                        "id": "call_3",
+                        "type": "function",
+                        "function": {"name": "search_products", "arguments": '{"search": "OLD-A1"}'},
+                    },
+                    {
+                        "id": "call_4",
+                        "type": "function",
+                        "function": {"name": "list_inventory_movements", "arguments": '{"movement_type": "IN"}'},
+                    },
+                ]
+            )
+        if step == 3:
+            search_res = json.loads(payload["messages"][-2]["content"])
+            first_item = search_res["items"][0]
+            assert first_item["warehouse_name"] == "一号仓"
+            assert first_item["category_name"] == "厨房用品 / 盘子"
+            prod_id = first_item["id"]
+            return _tool_response(
+                [
+                    {
+                        "id": "call_5",
+                        "type": "function",
+                        "function": {
+                            "name": "get_product_detail",
+                            "arguments": json.dumps({"product_id": prod_id}),
+                        },
+                    }
+                ]
+            )
+        detail = json.loads(payload["messages"][-1]["content"])
+        assert detail["warehouse_name"] == "一号仓"
+        assert detail["category_name"] == "厨房用品 / 盘子"
+        return _text_response(f"查到商品 {detail['product_code']} 当前共有 {detail['total_carton_count']} 箱。")
+
+    app = _build_ai_app(settings_factory, handler=handler)
+    with _login_client(app) as authed:
+        seed = _seed_catalog(authed)
+        status_res = authed.get("/api/ai/status")
+        assert status_res.status_code == 200
+        assert status_res.json() == {"enabled": True, "model": "qwen-plus"}
+
+        res = authed.post(
+            "/api/ai/chat",
+            json={"messages": [{"role": "user", "content": "查一下 OLD-A1 库存和入库记录"}]},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert seed["prod1"]["product_code"] in body["reply"]
+        assert body["pending_actions"] == []
+        assert [t["name"] for t in body["tool_calls"]] == [
+            "get_dashboard_summary",
+            "list_warehouses_and_categories",
+            "search_products",
+            "list_inventory_movements",
+            "get_product_detail",
+        ]
+        assert captured_tool_results[0]["active_product_count"] == 2
+        assert len(captured_tool_results[1]["warehouses"]) == 2
+
+
+def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> None:
+    queued_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        if payload["messages"][-1]["role"] == "user":
+            tool_name, args = queued_calls.pop(0)
+            return _tool_response(
+                [
+                    {
+                        "id": "call_write",
+                        "type": "function",
+                        "function": {"name": tool_name, "arguments": json.dumps(args)},
+                    }
+                ]
+            )
+        tool_msg = json.loads(payload["messages"][-1]["content"])
+        assert tool_msg["status"] == "pending_confirmation"
+        return _text_response("已生成待确认卡片，请点击确认。")
+
+    app = _build_ai_app(settings_factory, handler=handler)
+    with _login_client(app) as authed:
+        seed = _seed_catalog(authed)
+        p1_id = seed["prod1"]["id"]
+        p1_pkg_id = seed["prod1"]["packagings"][0]["id"]
+        p2_id = seed["prod2"]["id"]
+        p2_pkg1_id = seed["prod2"]["packagings"][0]["id"]
+
+        # 1. stock_in (existing + new packing_qty)
+        queued_calls.append(
+            ("propose_stock_in", {"product_id": p1_id, "packing_qty": 36, "quantity": 4, "remark": "新规格入库"})
+        )
+        r1 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "入库"}]})
+        assert r1.status_code == 200
+        card1 = r1.json()["pending_actions"][0]
+        assert card1["action_type"] == "stock_in"
+        # DB untouched before confirm
+        assert authed.get(f"/api/products/{p1_id}").json()["total_carton_count"] == 10
+        c1 = authed.post("/api/ai/actions/confirm", json={"action_token": card1["action_token"]})
+        assert c1.status_code == 200
+        assert authed.get(f"/api/products/{p1_id}").json()["total_carton_count"] == 14
+
+        # 2. stock_out (triggers negative stock warning when > 10)
+        queued_calls.append(
+            ("propose_stock_out", {"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 12, "remark": "超发测试"})
+        )
+        r2 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
+        card2 = r2.json()["pending_actions"][0]
+        assert len(card2["warnings"]) == 1
+        assert "-2 箱" in card2["warnings"][0]
+        assert authed.get(f"/api/products/{p1_id}").json()["total_carton_count"] == 14
+        c2 = authed.post("/api/ai/actions/confirm", json={"action_token": card2["action_token"]})
+        assert c2.status_code == 200
+        assert c2.json()["result"]["after_carton_count"] == -2
+
+        # 3. stock_adjust
+        queued_calls.append(
+            ("propose_stock_adjust", {"product_id": p1_id, "product_packaging_id": p1_pkg_id, "actual_carton_count": 6, "remark": "实盘复核"})
+        )
+        r3 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "盘点"}]})
+        card3 = r3.json()["pending_actions"][0]
+        assert card3["action_type"] == "stock_adjust"
+        c3 = authed.post("/api/ai/actions/confirm", json={"action_token": card3["action_token"]})
+        assert c3.status_code == 200
+        assert c3.json()["result"]["after_carton_count"] == 6
+
+        # 4. batch_stock_out
+        queued_calls.append(
+            (
+                "propose_batch_stock_out",
+                {
+                    "items": [
+                        {"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 2},
+                        {"product_id": p2_id, "product_packaging_id": p2_pkg1_id, "quantity": 3},
+                    ],
+                    "remark": "批量装车",
+                },
+            )
+        )
+        r4 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "批量出库"}]})
+        card4 = r4.json()["pending_actions"][0]
+        assert card4["action_type"] == "batch_stock_out"
+        assert authed.get(f"/api/products/{p2_id}").json()["total_carton_count"] == 5
+        c4 = authed.post("/api/ai/actions/confirm", json={"action_token": card4["action_token"]})
+        assert c4.status_code == 200
+        assert c4.json()["result"] == {"movement_count": 2, "total_cartons": 5}
+        assert authed.get(f"/api/products/{p2_id}").json()["total_carton_count"] == 2
+
+        # 5. create_product
+        queued_calls.append(
+            (
+                "propose_create_product",
+                {
+                    "category_id": seed["child_cat2"]["id"],
+                    "warehouse_id": seed["wh1"]["id"],
+                    "original_product_code": "NEW-BOWL",
+                    "size": "15cm",
+                    "unit": "pcs",
+                    "price": "8.80",
+                    "packing_qtys": [48],
+                    "remark": "AI建档",
+                },
+            )
+        )
+        r5 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "新建商品"}]})
+        card5 = r5.json()["pending_actions"][0]
+        c5 = authed.post("/api/ai/actions/confirm", json={"action_token": card5["action_token"]})
+        assert c5.status_code == 200
+        p3_id = c5.json()["result"]["product_id"]
+        assert authed.get(f"/api/products/{p3_id}").json()["original_product_code"] == "NEW-BOWL"
+
+        # 6. update_product
+        queued_calls.append(
+            ("propose_update_product", {"product_id": p3_id, "price": "9.90", "remark": None})
+        )
+        r6 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "改价清备注"}]})
+        card6 = r6.json()["pending_actions"][0]
+        c6 = authed.post("/api/ai/actions/confirm", json={"action_token": card6["action_token"]})
+        assert c6.status_code == 200
+        p3_detail = authed.get(f"/api/products/{p3_id}").json()
+        assert p3_detail["price"] == "9.90"
+        assert p3_detail["remark"] is None
+
+        # 7. batch_update_category
+        queued_calls.append(
+            (
+                "propose_batch_update_category",
+                {"product_ids": [p1_id, p2_id], "category_id": seed["child_cat2"]["id"]},
+            )
+        )
+        r7 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "批量改分类"}]})
+        card7 = r7.json()["pending_actions"][0]
+        c7 = authed.post("/api/ai/actions/confirm", json={"action_token": card7["action_token"]})
+        assert c7.status_code == 200
+        assert c7.json()["result"] == {"updated_count": 2}
+        assert authed.get(f"/api/products/{p1_id}").json()["category_id"] == seed["child_cat2"]["id"]
+
+        # 8. set_product_active (deactivate then reactivate)
+        queued_calls.append(("propose_set_product_active", {"product_ids": [p3_id], "is_active": False}))
+        r8 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "停用"}]})
+        card8 = r8.json()["pending_actions"][0]
+        c8 = authed.post("/api/ai/actions/confirm", json={"action_token": card8["action_token"]})
+        assert c8.status_code == 200
+        assert authed.get(f"/api/products/{p3_id}").json()["is_active"] is False
+
+
+def test_ai_security_replay_tamper_expiry_and_stock_drift(settings_factory) -> None:
+    def handler(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        if payload["messages"][-1]["role"] == "user":
+            return _tool_response(
+                [
+                    {
+                        "id": "call_out",
+                        "type": "function",
+                        "function": {
+                            "name": "propose_stock_out",
+                            "arguments": payload["messages"][-1]["content"],
+                        },
+                    }
+                ]
+            )
+        return _text_response("请确认。")
+
+    app = _build_ai_app(settings_factory, handler=handler)
+    with _login_client(app) as authed:
+        seed = _seed_catalog(authed)
+        p1_id = seed["prod1"]["id"]
+        p1_pkg_id = seed["prod1"]["packagings"][0]["id"]
+
+        args_json = json.dumps({"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 2})
+        chat_res = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": args_json}]})
+        token = chat_res.json()["pending_actions"][0]["action_token"]
+
+        # Tampered token rejected
+        tampered = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
+        assert authed.post("/api/ai/actions/confirm", json={"action_token": tampered}).status_code == 400
+
+        # Expired token rejected
+        expired_token, _ = sign_action_token(
+            ActionProposal(
+                action_type="stock_out",
+                title="商品出库",
+                tone="warning",
+                summary_lines=[],
+                warnings=[],
+                payload={"product_id": p1_id, "product_packaging_id": p1_pkg_id, "quantity": 1},
+                snapshots=[{"product_id": p1_id, "product_packaging_id": p1_pkg_id, "expected_carton_count": 10}],
+            ),
+            secret_key=app.state.settings.auth_secret_key,
+            now=int(time.time()) - 700,
+        )
+        assert (
+            authed.post("/api/ai/actions/confirm", json={"action_token": expired_token}).status_code
+            == 400
+        )
+
+        # Stock drift between preview and confirm rejected with 409
+        authed.post(
+            f"/api/products/{p1_id}/stock/in",
+            json={"product_packaging_id": p1_pkg_id, "quantity": 1},
+        )
+        drift_res = authed.post("/api/ai/actions/confirm", json={"action_token": token})
+        assert drift_res.status_code == 409
+        assert "库存已发生变化" in drift_res.json()["detail"]
+
+        # Fresh proposal succeeds once, replay blocked with 409
+        fresh_res = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": args_json}]})
+        fresh_token = fresh_res.json()["pending_actions"][0]["action_token"]
+        assert authed.post("/api/ai/actions/confirm", json={"action_token": fresh_token}).status_code == 200
+        replay_res = authed.post("/api/ai/actions/confirm", json={"action_token": fresh_token})
+        assert replay_res.status_code == 409
+
+
+def test_ai_proposal_validation_feedback_and_upstream_errors(settings_factory) -> None:
+    seen_tool_errors: list[str] = []
+    mode = {"current": "ambiguous_pkg"}
+
+    def handler(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        if mode["current"] == "timeout":
+            raise httpx.ReadTimeout("timed out")
+        if mode["current"] == "upstream_401":
+            return httpx.Response(401, json={"error": {"message": "bad key sk-secret-test-key"}})
+
+        if payload["messages"][-1]["role"] == "tool":
+            err_obj = json.loads(payload["messages"][-1]["content"])
+            seen_tool_errors.append(err_obj["error"])
+            return _text_response(err_obj["error"])
+
+        return _tool_response(
+            [
+                {
+                    "id": "call_bad",
+                    "type": "function",
+                    "function": {
+                        "name": mode["current"][0],
+                        "arguments": json.dumps(mode["current"][1]),
+                    },
+                }
+            ]
+        )
+
+    app = _build_ai_app(settings_factory, handler=handler)
+    with _login_client(app) as authed:
+        seed = _seed_catalog(authed)
+
+        # Multi-packaging product without specifying product_packaging_id
+        mode["current"] = ("propose_stock_out", {"product_id": seed["prod2"]["id"], "quantity": 1})
+        res1 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
+        assert res1.status_code == 200
+        assert res1.json()["pending_actions"] == []
+        assert "多个包装规格" in seen_tool_errors[-1]
+
+        # Level-1 category rejected gracefully when creating product
+        mode["current"] = (
+            "propose_create_product",
+            {"category_id": seed["root_cat"]["id"], "warehouse_id": seed["wh1"]["id"]},
+        )
+        res2 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "建品"}]})
+        assert res2.status_code == 200
+        assert res2.json()["pending_actions"] == []
+        assert "二级分类" in seen_tool_errors[-1]
+
+        # Upstream timeout -> 504
+        mode["current"] = "timeout"
+        res3 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "超时"}]})
+        assert res3.status_code == 504
+
+        # Upstream 401 -> 502 without leaking AI_API_KEY
+        mode["current"] = "upstream_401"
+        res4 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "鉴权失败"}]})
+        assert res4.status_code == 502
+        assert "sk-secret-test-key" not in res4.text

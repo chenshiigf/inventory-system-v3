@@ -14,6 +14,8 @@ from app.auth import LoginRateLimiter
 from app.config import Settings
 from app.database import create_db_engine, create_session_factory
 from app.errors import DomainError
+from app.routers.ai import router as ai_router
+from app.routers.ai_outbound import router as ai_outbound_router
 from app.routers.auth import router as auth_router
 from app.routers.categories import router as categories_router
 from app.routers.dashboard import router as dashboard_router
@@ -21,6 +23,9 @@ from app.routers.images import router as images_router
 from app.routers.inventory_movements import router as inventory_movements_router
 from app.routers.products import router as products_router
 from app.routers.warehouses import router as warehouses_router
+from app.services.ai_assistant import ConfirmedActionStore
+from app.services.ai_outbound import VisualOutboundService
+from app.services.ai_vectors import VectorIndexManager
 from app.services.backup import run_scheduled_maintenance_once
 
 logger = logging.getLogger(__name__)
@@ -33,6 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         resolved_settings.uploads_dir,
         resolved_settings.product_images_dir,
         resolved_settings.backups_dir,
+        resolved_settings.ai_outbound_work_dir,
     ):
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -74,6 +80,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.engine = engine
     application.state.session_factory = session_factory
     application.state.login_rate_limiter = rate_limiter
+    application.state.ai_confirmed_actions = ConfirmedActionStore()
+    application.state.ai_http_transport = None
+    vector_manager = VectorIndexManager(resolved_settings)
+    application.state.ai_vector_manager = vector_manager
+    application.state.ai_outbound_service = VisualOutboundService(
+        resolved_settings,
+        vector_manager=vector_manager,
+    )
 
     if resolved_settings.cors_origins:
         application.add_middleware(
@@ -99,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(images_router)
     application.include_router(products_router)
     application.include_router(inventory_movements_router)
+    application.include_router(ai_router)
+    application.include_router(ai_outbound_router)
 
     static_dir = resolved_settings.static_dir
     if static_dir is not None and (static_dir / "index.html").is_file():

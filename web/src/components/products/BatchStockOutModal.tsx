@@ -1,4 +1,4 @@
-import { Alert, Input, InputNumber, Modal, Table, Tag } from "antd";
+import { Alert, Button, Input, InputNumber, Modal, Space, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useState } from "react";
 import * as api from "@/api/inventory";
@@ -10,9 +10,18 @@ import type {
   ProductUnit,
 } from "@/types/inventory";
 
+export interface BatchPackagingHint {
+  tags?: string[];
+  clearance?: boolean;
+}
+
 interface BatchStockOutModalProps {
   open: boolean;
   productIds: number[];
+  initialQuantities?: Record<number, number>;
+  initialRemark?: string;
+  customerCodesByProductId?: Record<number, string>;
+  packagingHints?: Record<number, BatchPackagingHint>;
   onCancel: () => void;
   onSuccess: (result: BatchStockOutCommitResult) => Promise<void> | void;
 }
@@ -34,6 +43,10 @@ interface BatchStockOutRow {
 export default function BatchStockOutModal({
   open,
   productIds,
+  initialQuantities,
+  initialRemark,
+  customerCodesByProductId,
+  packagingHints,
   onCancel,
   onSuccess,
 }: BatchStockOutModalProps) {
@@ -51,8 +64,8 @@ export default function BatchStockOutModal({
     let active = true;
     setLoading(true);
     setError(null);
-    setQuantities({});
-    setRemark("");
+    setQuantities(initialQuantities ? { ...initialQuantities } : {});
+    setRemark(initialRemark ?? "");
     api
       .previewBatchStockOut(productIds)
       .then((res) => {
@@ -73,7 +86,7 @@ export default function BatchStockOutModal({
     return () => {
       active = false;
     };
-  }, [open, productIds]);
+  }, [open, productIds, initialQuantities, initialRemark]);
 
   const rows = useMemo<BatchStockOutRow[]>(() => {
     const list: BatchStockOutRow[] = [];
@@ -139,7 +152,22 @@ export default function BatchStockOutModal({
     }
   }
 
+  const showCustomerCode = Boolean(customerCodesByProductId);
+
   const columns: ColumnsType<BatchStockOutRow> = [
+    ...(showCustomerCode
+      ? [
+          {
+            title: "临时货号",
+            key: "customerCode",
+            width: 110,
+            render: (_v: unknown, row: BatchStockOutRow) => {
+              const code = customerCodesByProductId?.[row.productId];
+              return code ? <Tag color="blue">{code}</Tag> : "—";
+            },
+          },
+        ]
+      : []),
     {
       title: "商品",
       key: "product",
@@ -149,8 +177,8 @@ export default function BatchStockOutModal({
           <ProductImageThumb
             imagePath={row.imagePath}
             alt={row.productCode ?? `#${row.productId}`}
-            size={42}
-            preview={false}
+            size={68}
+            preview
           />
           <div>
             <div className="code-primary">
@@ -166,14 +194,26 @@ export default function BatchStockOutModal({
       title: "仓库",
       dataIndex: "warehouseName",
       key: "warehouseName",
-      width: 110,
+      width: 100,
       render: (val: string | null) => val ?? "—",
     },
     {
       title: "包装规格",
       key: "packing",
-      width: 140,
-      render: (_v, row) => formatPackagingLabel(row.packingQty, row.unit),
+      width: 170,
+      render: (_v, row) => {
+        const hint = packagingHints?.[row.packagingId];
+        return (
+          <Space direction="vertical" size={2}>
+            <span>{formatPackagingLabel(row.packingQty, row.unit)}</span>
+            {hint?.tags?.map((tag, idx) => (
+              <Tag key={idx} color="purple" style={{ marginInlineEnd: 0, whiteSpace: "normal" }}>
+                {tag}
+              </Tag>
+            ))}
+          </Space>
+        );
+      },
     },
     {
       title: "当前库存",
@@ -188,13 +228,13 @@ export default function BatchStockOutModal({
     {
       title: "出库箱数",
       key: "quantity",
-      width: 130,
+      width: 150,
       render: (_v, row) => {
         const disabled = !row.isActive;
         const val = quantities[row.packagingId] ?? null;
-        const after = val !== null && val > 0 ? row.cartonCount - val : null;
+        const hint = packagingHints?.[row.packagingId];
         return (
-          <div>
+          <Space direction="vertical" size={4}>
             <InputNumber
               min={0}
               precision={0}
@@ -204,10 +244,37 @@ export default function BatchStockOutModal({
                 setQuantities((prev) => ({ ...prev, [row.packagingId]: next }))
               }
             />
-            {after !== null && after < 0 && (
-              <div style={{ color: "#d46b08", fontSize: 11 }}>出库后 {after} 箱</div>
+            {hint?.clearance && row.cartonCount > 0 && row.isActive && val !== row.cartonCount && (
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: 0, height: "auto", fontSize: 12 }}
+                onClick={() =>
+                  setQuantities((prev) => ({ ...prev, [row.packagingId]: row.cartonCount }))
+                }
+              >
+                出完清零（{row.cartonCount}箱）
+              </Button>
             )}
-          </div>
+          </Space>
+        );
+      },
+    },
+    {
+      title: "出库后箱数",
+      key: "afterCartonCount",
+      width: 105,
+      align: "right",
+      render: (_v, row) => {
+        const val = quantities[row.packagingId] ?? null;
+        if (val === null || val === 0) {
+          return <span className="code-secondary">—</span>;
+        }
+        const after = row.cartonCount - val;
+        return (
+          <strong style={{ color: after < 0 ? "#cf1322" : after === 0 ? "#1677ff" : undefined }}>
+            {after} 箱
+          </strong>
         );
       },
     },
@@ -217,7 +284,7 @@ export default function BatchStockOutModal({
     <Modal
       title={`批量出库（已选 ${productIds.length} 款商品）`}
       open={open}
-      width={840}
+      width={showCustomerCode ? 1080 : 960}
       okText={`确认出库（共 ${totalCartons} 箱）`}
       cancelText="取消"
       confirmLoading={submitting}
@@ -233,7 +300,7 @@ export default function BatchStockOutModal({
         dataSource={rows}
         loading={loading}
         pagination={false}
-        scroll={{ y: 380, x: 680 }}
+        scroll={{ y: 420, x: showCustomerCode ? 970 : 860 }}
         size="small"
       />
 

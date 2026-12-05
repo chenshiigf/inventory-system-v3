@@ -7,6 +7,7 @@ import LoginPage from "@/pages/LoginPage";
 import MovementsPage from "@/pages/MovementsPage";
 import ProductDetailPage from "@/pages/ProductDetailPage";
 import ProductsPage from "@/pages/ProductsPage";
+import VisualOutboundPage from "@/pages/VisualOutboundPage";
 import WarehousesPage from "@/pages/WarehousesPage";
 
 export default function App() {
@@ -23,6 +24,7 @@ export default function App() {
                 <Route path="/products" element={<ProductsPage />} />
                 <Route path="/products/:id" element={<ProductDetailPage />} />
                 <Route path="/inventory-movements" element={<MovementsPage />} />
+                <Route path="/visual-outbound" element={<VisualOutboundPage />} />
                 <Route path="/categories" element={<CategoriesPage />} />
                 <Route path="/warehouses" element={<WarehousesPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

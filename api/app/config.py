@@ -73,6 +73,16 @@ class Settings:
     backup_weekly_hour: int = 4
     backup_weekly_minute: int = 0
     static_dir: Path | None = None
+    ai_api_key: str = field(default="", repr=False)
+    ai_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    ai_model: str = "qwen-plus"
+    ai_timeout_seconds: int = 60
+    ai_vl_model: str = "qwen3-vl-plus"
+    ai_embed_model: str = "qwen3-vl-embedding"
+    ai_embed_endpoint: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+    )
+    ai_outbound_ttl_days: int = 7
 
     def __post_init__(self) -> None:
         resolved_data_dir = Path(self.data_dir).expanduser().resolve()
@@ -89,6 +99,11 @@ class Settings:
                 "static_dir",
                 Path(self.static_dir).expanduser().resolve(),
             )
+        object.__setattr__(self, "ai_base_url", self.ai_base_url.strip().rstrip("/"))
+        object.__setattr__(self, "ai_model", self.ai_model.strip())
+        object.__setattr__(self, "ai_vl_model", self.ai_vl_model.strip())
+        object.__setattr__(self, "ai_embed_model", self.ai_embed_model.strip())
+        object.__setattr__(self, "ai_embed_endpoint", self.ai_embed_endpoint.strip().rstrip("/"))
 
     @property
     def uploads_dir(self) -> Path:
@@ -101,6 +116,18 @@ class Settings:
     @property
     def backups_dir(self) -> Path:
         return self.data_dir / "backups"
+
+    @property
+    def ai_enabled(self) -> bool:
+        return bool(self.ai_api_key and self.ai_base_url and self.ai_model)
+
+    @property
+    def ai_vectors_db_path(self) -> Path:
+        return self.data_dir / "ai_vectors.sqlite"
+
+    @property
+    def ai_outbound_work_dir(self) -> Path:
+        return self.data_dir / "ai_outbound_work"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -159,4 +186,22 @@ class Settings:
                 os.getenv("BACKUP_WEEKLY_MINUTE"), default=0, minimum=0, maximum=59
             ),
             static_dir=static_dir,
+            ai_api_key=os.getenv("AI_API_KEY", "").strip(),
+            ai_base_url=(
+                os.getenv("AI_BASE_URL", "").strip()
+                or "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            ),
+            ai_model=os.getenv("AI_MODEL", "").strip() or "qwen-plus",
+            ai_timeout_seconds=_parse_int(
+                os.getenv("AI_TIMEOUT_SECONDS"), default=60, minimum=5, maximum=300
+            ),
+            ai_vl_model=os.getenv("AI_VL_MODEL", "").strip() or "qwen3-vl-plus",
+            ai_embed_model=os.getenv("AI_EMBED_MODEL", "").strip() or "qwen3-vl-embedding",
+            ai_embed_endpoint=(
+                os.getenv("AI_EMBED_ENDPOINT", "").strip()
+                or "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+            ),
+            ai_outbound_ttl_days=_parse_int(
+                os.getenv("AI_OUTBOUND_TTL_DAYS"), default=7, minimum=1, maximum=365
+            ),
         )
