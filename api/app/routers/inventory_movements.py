@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.auth import require_auth
@@ -42,9 +42,19 @@ def preview_batch_stock_out(
 @router.post("/inventory/batch-outbound/commit", response_model=BatchStockOutCommitRead)
 def commit_batch_stock_out(
     payload: BatchStockOutCommitRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
 ) -> BatchStockOutCommitRead:
-    return inventory_service.commit_batch_stock_out(db, payload=payload)
+    result = inventory_service.commit_batch_stock_out(db, payload=payload)
+    if payload.outbound_task_id:
+        outbound_service = getattr(request.app.state, "ai_outbound_service", None)
+        if outbound_service is not None:
+            outbound_service.mark_task_committed(
+                payload.outbound_task_id,
+                movement_count=result.movement_count,
+                total_cartons=result.total_cartons,
+            )
+    return result
 
 
 @router.post(

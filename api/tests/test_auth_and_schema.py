@@ -27,6 +27,7 @@ def test_alembic_creates_six_tables_and_sqlite_pragmas(app, db_session) -> None:
         "product_packagings",
         "inventory_movements",
         "product_code_months",
+        "batch_outbound_commits",
     }
 
     assert db_session.execute(text("PRAGMA foreign_keys")).scalar_one() == 1

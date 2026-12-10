@@ -19,6 +19,12 @@ from app.config import Settings
 
 SESSION_COOKIE_NAME = "inventory_session"
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_AGENT_READONLY_POST_PATHS = frozenset(
+    {
+        "/api/products/batch/export-quote",
+        "/api/inventory/batch-outbound/preview",
+    }
+)
 
 
 def hash_password(password: str) -> str:
@@ -154,6 +160,31 @@ def _ensure_auth_configured(settings: Settings) -> None:
 def require_auth(request: Request) -> str:
     settings: Settings = request.app.state.settings
     _ensure_auth_configured(settings)
+
+    auth_header = request.headers.get("authorization", "").strip()
+    if auth_header:
+        parts = auth_header.split(None, 1)
+        if (
+            len(parts) != 2
+            or parts[0].lower() != "bearer"
+            or not parts[1].strip()
+            or not settings.agent_api_token
+            or not hmac.compare_digest(parts[1].strip(), settings.agent_api_token)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="API Token 无效或未启用。",
+            )
+        if (
+            settings.agent_api_readonly
+            and request.method in _MUTATING_METHODS
+            and request.url.path not in _AGENT_READONLY_POST_PATHS
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="当前 API Token 处于只读模式（AGENT_API_READONLY=true），禁止写入操作。",
+            )
+        return settings.auth_username
 
     if (
         request.method in _MUTATING_METHODS

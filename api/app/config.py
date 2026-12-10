@@ -83,6 +83,8 @@ class Settings:
         "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
     )
     ai_outbound_ttl_days: int = 7
+    agent_api_token: str = field(default="", repr=False)
+    agent_api_readonly: bool = True
 
     def __post_init__(self) -> None:
         resolved_data_dir = Path(self.data_dir).expanduser().resolve()
@@ -204,4 +206,6 @@ class Settings:
             ai_outbound_ttl_days=_parse_int(
                 os.getenv("AI_OUTBOUND_TTL_DAYS"), default=7, minimum=1, maximum=365
             ),
+            agent_api_token=os.getenv("AGENT_API_TOKEN", "").strip(),
+            agent_api_readonly=_parse_bool(os.getenv("AGENT_API_READONLY"), default=True),
         )

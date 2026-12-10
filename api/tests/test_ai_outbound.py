@@ -398,3 +398,241 @@ def test_visual_outbound_pipeline_review_and_live_batch_stock_out(settings_facto
         assert commit_res.json() == {"movement_count": 2, "total_cartons": 4}
         assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
         assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
+
+
+def test_visual_outbound_order_0066506_retry_is_idempotent(settings_factory) -> None:
+    settings = settings_factory(ai_api_key="test-key", ai_base_url="https://mock.ai/v1")
+    app = create_app(settings)
+
+    with _login_client(app) as authed:
+        wh = authed.post("/api/warehouses", json={"name": "虎跳仓"}).json()
+        root = authed.post("/api/categories", json={"name": "陶瓷"}).json()
+        child = authed.post("/api/categories", json={"name": "花瓶花盆", "parent_id": root["id"]}).json()
+
+        p1 = _create_product_with_image(
+            authed,
+            category_id=child["id"],
+            warehouse_id=wh["id"],
+            color=(230, 40, 40),
+            packing_qty=48,
+            initial_stock=10,
+        )
+        p2 = _create_product_with_image(
+            authed,
+            category_id=child["id"],
+            warehouse_id=wh["id"],
+            color=(40, 210, 40),
+            packing_qty=72,
+            initial_stock=8,
+        )
+
+    def deterministic_embed(jpeg_bytes: bytes) -> np.ndarray:
+        with Image.open(BytesIO(jpeg_bytes)) as img:
+            arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+            mean_rgb = arr.mean(axis=(0, 1))
+        vec = np.zeros(VECTOR_DIMENSION, dtype=np.dtype("<f4"))
+        vec[0] = float(mean_rgb[0])
+        vec[1] = float(mean_rgb[1])
+        vec[2] = float(mean_rgb[2])
+        return vec
+
+    app.state.ai_vector_manager.start_incremental_sync(
+        app.state.session_factory,
+        embed_fn=deterministic_embed,
+        background=False,
+    )
+
+    def fake_vl(kind: str, _img_path: Path) -> dict:
+        if kind == "field":
+            return {
+                "items": [
+                    {
+                        "customer_code": "M26-1",
+                        "field_qty": "2箱×48p",
+                        "remark": "",
+                        "bbox": [0, 0, 450, 1000],
+                    },
+                    {
+                        "customer_code": "M26-34",
+                        "field_qty": "2箱×72ps",
+                        "remark": "",
+                        "bbox": [550, 0, 1000, 1000],
+                    },
+                ]
+            }
+        return {
+            "customer_name": "玉天",
+            "delivery_no": "0066506",
+            "items": [
+                {"customer_code": "M26-1", "delivery_qty": "2箱×48", "remark": "47x47x51"},
+                {"customer_code": "M26-34", "delivery_qty": "2箱×72", "remark": "完"},
+            ],
+        }
+
+    app.state.ai_outbound_service.vl_fn = fake_vl
+    app.state.ai_outbound_service.embed_fn = deterministic_embed
+
+    canvas = Image.new("RGB", (400, 200), (255, 255, 255))
+    canvas.paste(Image.new("RGB", (180, 200), (230, 40, 40)), (0, 0))
+    canvas.paste(Image.new("RGB", (180, 200), (40, 210, 40)), (220, 0))
+    field_buf = BytesIO()
+    canvas.save(field_buf, format="JPEG")
+    delivery_bytes = _make_image_bytes((245, 245, 245), fmt="JPEG")
+
+    with _login_client(app) as authed:
+        created = authed.post(
+            "/api/ai/outbound/tasks",
+            files=[
+                ("field_images", ("field.jpg", field_buf.getvalue(), "image/jpeg")),
+                ("delivery_images", ("delivery.jpg", delivery_bytes, "image/jpeg")),
+            ],
+        )
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+
+        session = None
+        for _ in range(40):
+            res = authed.get(f"/api/ai/outbound/tasks/{task_id}")
+            assert res.status_code == 200
+            session = res.json()
+            if session["status"] == "ready":
+                break
+            time.sleep(0.05)
+        assert session is not None and session["status"] == "ready"
+        assert session["delivery_no"] == "0066506"
+
+        item1, item2 = session["items"]
+        assert authed.patch(
+            f"/api/ai/outbound/tasks/{task_id}/items/{item1['item_id']}",
+            json={"formal_code": p1["product_code"], "match_confirmed": True},
+        ).status_code == 200
+        assert authed.patch(
+            f"/api/ai/outbound/tasks/{task_id}/items/{item2['item_id']}",
+            json={"formal_code": p2["product_code"], "match_confirmed": True},
+        ).status_code == 200
+
+        final_task = authed.get(f"/api/ai/outbound/tasks/{task_id}").json()
+        assert final_task["commit_record"] is None
+        commit_items = []
+        for it in final_task["items"]:
+            sel = it["selected_product"]
+            pkg = next(pk for pk in sel["packagings"] if pk["packing_qty"] == it["prefill_qty"]["packing_qty"])
+            commit_items.append(
+                {
+                    "product_id": sel["product_id"],
+                    "product_packaging_id": pkg["id"],
+                    "quantity": it["prefill_qty"]["cartons"],
+                }
+            )
+
+        movements_before = authed.get("/api/inventory-movements?page_size=100").json()["total"]
+        remark = "客户：玉天 送货单 0066506"
+
+        # 1. First commit succeeds
+        first = authed.post(
+            "/api/inventory/batch-outbound/commit",
+            json={
+                "items": commit_items,
+                "remark": remark,
+                "outbound_task_id": task_id,
+            },
+        )
+        assert first.status_code == 200
+        assert first.json() == {"movement_count": 2, "total_cartons": 4}
+        assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
+        assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
+        assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
+
+        committed_task = authed.get(f"/api/ai/outbound/tasks/{task_id}").json()
+        assert committed_task["commit_record"] is not None
+        assert committed_task["commit_record"]["movement_count"] == 2
+        assert committed_task["commit_record"]["total_cartons"] == 4
+        assert committed_task["commit_record"]["committed_at"]
+
+        # 2. Retry #1 (exact same payload & outbound_task_id, simulating network timeout retry)
+        retry1 = authed.post(
+            "/api/inventory/batch-outbound/commit",
+            json={
+                "items": commit_items,
+                "remark": remark,
+                "outbound_task_id": task_id,
+            },
+        )
+        assert retry1.status_code == 200
+        assert retry1.json() == {"movement_count": 2, "total_cartons": 4}
+        assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
+        assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
+        assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
+
+        # 3. Retry #2 (reversed items order + new idempotency_key, simulating page refresh / modal reopen)
+        retry2 = authed.post(
+            "/api/inventory/batch-outbound/commit",
+            json={
+                "items": list(reversed(commit_items)),
+                "remark": remark,
+                "idempotency_key": "client-reopen-key",
+                "outbound_task_id": task_id,
+            },
+        )
+        assert retry2.status_code == 200
+        assert retry2.json() == {"movement_count": 2, "total_cartons": 4}
+        assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
+        assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
+        assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
+
+        # 4. Retry #3 (same outbound_task_id, modified quantity -> 409 conflict, no stock/movement change)
+        tampered_items = [dict(commit_items[0], quantity=commit_items[0]["quantity"] + 1), commit_items[1]]
+        retry3 = authed.post(
+            "/api/inventory/batch-outbound/commit",
+            json={
+                "items": tampered_items,
+                "remark": remark,
+                "outbound_task_id": task_id,
+            },
+        )
+        assert retry3.status_code == 409
+        assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
+        assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
+        assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
+
+        # 5. Post-commit edits to the task are rejected with 409
+        assert (
+            authed.patch(
+                f"/api/ai/outbound/tasks/{task_id}/items/{item1['item_id']}",
+                json={"match_confirmed": False},
+            ).status_code
+            == 409
+        )
+        assert (
+            authed.post(
+                f"/api/ai/outbound/tasks/{task_id}/items",
+                json={"customer_code": "EXTRA-0066506", "delivery_qty": "1箱×12pcs"},
+            ).status_code
+            == 409
+        )
+        assert (
+            authed.delete(
+                f"/api/ai/outbound/tasks/{task_id}/items/{item1['item_id']}",
+            ).status_code
+            == 409
+        )
+
+    # 6. Recreate app on the same test DB (simulating container/server restart) and retry commit
+    restarted_app = create_app(settings)
+    with _login_client(restarted_app) as restarted_authed:
+        retry_after_restart = restarted_authed.post(
+            "/api/inventory/batch-outbound/commit",
+            json={
+                "items": commit_items,
+                "remark": remark,
+                "outbound_task_id": task_id,
+            },
+        )
+        assert retry_after_restart.status_code == 200
+        assert retry_after_restart.json() == {"movement_count": 2, "total_cartons": 4}
+        assert restarted_authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
+        assert restarted_authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
+        assert (
+            restarted_authed.get("/api/inventory-movements?page_size=100").json()["total"]
+            == movements_before + 2
+        )

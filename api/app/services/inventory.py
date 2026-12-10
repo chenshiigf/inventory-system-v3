@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+import hashlib
+import json
 from typing import Literal
 
 from sqlalchemy import func, or_, select
@@ -11,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import begin_write_transaction
 from app.errors import DomainError
-from app.models import InventoryMovement, Product, ProductPackaging
+from app.models import BatchOutboundCommit, InventoryMovement, Product, ProductPackaging
 from app.schemas import (
     BatchStockOutCommitRead,
     BatchStockOutCommitRequest,
@@ -28,6 +30,43 @@ from app.services.product_codes import BEIJING
 MovementDirection = Literal["IN", "OUT"]
 
 
+def _hash_json(obj: dict) -> str:
+    encoded = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _check_expected_cartons(
+    product: Product,
+    packaging: ProductPackaging,
+    expected: int | None,
+) -> None:
+    if expected is not None and packaging.carton_count != expected:
+        raise DomainError(
+            f"商品 {product.product_code or product.id} 当前库存已变为 {packaging.carton_count} 箱（预期 {expected} 箱），请刷新核对后重试。",
+            status_code=409,
+        )
+
+
+def _find_existing_movement(
+    db: Session,
+    *,
+    dedup_key: str,
+    payload_hash: str,
+) -> int | None:
+    existing = db.scalar(
+        select(InventoryMovement).where(InventoryMovement.idempotency_key == dedup_key)
+    )
+    if existing is None:
+        return None
+    db.rollback()
+    if existing.payload_hash == payload_hash:
+        return existing.id
+    raise DomainError(
+        "该库存请求已提交过，但本次参数与原记录不一致，请先核查库存流水。",
+        status_code=409,
+    )
+
+
 def create_stock_movement(
     db: Session,
     *,
@@ -36,8 +75,31 @@ def create_stock_movement(
     payload: StockMovementCreate,
 ) -> InventoryMovement:
     """Apply one IN or OUT stock movement atomically and persist the movement log."""
+    dedup_key = f"mv:{payload.idempotency_key}" if payload.idempotency_key else None
+    payload_hash = (
+        _hash_json(
+            {
+                "movement_type": direction,
+                "product_id": product_id,
+                "product_packaging_id": payload.product_packaging_id,
+                "packing_qty": payload.packing_qty,
+                "quantity": payload.quantity,
+                "remark": payload.remark,
+            }
+        )
+        if dedup_key is not None
+        else None
+    )
+
     begin_write_transaction(db)
     try:
+        if dedup_key is not None and payload_hash is not None:
+            replayed_id = _find_existing_movement(
+                db, dedup_key=dedup_key, payload_hash=payload_hash
+            )
+            if replayed_id is not None:
+                return _reload_movement(db, replayed_id)
+
         product = db.scalar(
             select(Product)
             .options(selectinload(Product.packagings))
@@ -48,6 +110,7 @@ def create_stock_movement(
         if not product.is_active:
             raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
         packaging = _resolve_packaging(db, product, direction, payload)
+        _check_expected_cartons(product, packaging, payload.expected_carton_count)
         movement = _apply_packaging_movement(
             db,
             product=product,
@@ -55,6 +118,8 @@ def create_stock_movement(
             direction=direction,
             quantity=payload.quantity,
             remark=payload.remark,
+            idempotency_key=dedup_key,
+            payload_hash=payload_hash,
         )
         movement_id = movement.id
         db.commit()
@@ -75,8 +140,30 @@ def create_stock_adjustment(
     payload: StockAdjustmentCreate,
 ) -> InventoryMovement:
     """Set one packaging to the counted stock and record the delta."""
+    dedup_key = f"mv:{payload.idempotency_key}" if payload.idempotency_key else None
+    payload_hash = (
+        _hash_json(
+            {
+                "movement_type": "ADJUST",
+                "product_id": product_id,
+                "product_packaging_id": payload.product_packaging_id,
+                "actual_carton_count": payload.actual_carton_count,
+                "remark": payload.remark,
+            }
+        )
+        if dedup_key is not None
+        else None
+    )
+
     begin_write_transaction(db)
     try:
+        if dedup_key is not None and payload_hash is not None:
+            replayed_id = _find_existing_movement(
+                db, dedup_key=dedup_key, payload_hash=payload_hash
+            )
+            if replayed_id is not None:
+                return _reload_movement(db, replayed_id)
+
         product = db.scalar(
             select(Product)
             .options(selectinload(Product.packagings))
@@ -92,6 +179,7 @@ def create_stock_adjustment(
         if packaging is None:
             raise DomainError("product_packaging_id 不属于该商品。", status_code=422)
 
+        _check_expected_cartons(product, packaging, payload.expected_carton_count)
         before = packaging.carton_count
         after = payload.actual_carton_count
         if before == after:
@@ -109,6 +197,8 @@ def create_stock_adjustment(
             packing_qty_snapshot=packaging.packing_qty,
             unit_snapshot=product.unit,
             remark=payload.remark,
+            idempotency_key=dedup_key,
+            payload_hash=payload_hash,
         )
         db.add(movement)
         db.flush()
@@ -168,14 +258,59 @@ def get_batch_stock_out_preview(
     )
 
 
+def _resolve_batch_dedup_key(payload: BatchStockOutCommitRequest) -> str | None:
+    if payload.outbound_task_id:
+        return f"task:{payload.outbound_task_id}"
+    if payload.idempotency_key:
+        return f"req:{payload.idempotency_key}"
+    return None
+
+
+def _batch_commit_payload_hash(payload: BatchStockOutCommitRequest) -> str:
+    canonical = {
+        "items": sorted(
+            (
+                {
+                    "product_id": item.product_id,
+                    "product_packaging_id": item.product_packaging_id,
+                    "quantity": item.quantity,
+                }
+                for item in payload.items
+            ),
+            key=lambda row: (row["product_id"], row["product_packaging_id"]),
+        ),
+        "remark": payload.remark,
+    }
+    return _hash_json(canonical)
+
+
 def commit_batch_stock_out(
     db: Session,
     *,
     payload: BatchStockOutCommitRequest,
 ) -> BatchStockOutCommitRead:
     """Apply every batch outbound line under one database write transaction."""
+    dedup_key = _resolve_batch_dedup_key(payload)
+    payload_hash = _batch_commit_payload_hash(payload) if dedup_key is not None else ""
+
     begin_write_transaction(db)
     try:
+        if dedup_key is not None:
+            existing = db.scalar(
+                select(BatchOutboundCommit).where(BatchOutboundCommit.idempotency_key == dedup_key)
+            )
+            if existing is not None:
+                db.rollback()
+                if existing.payload_hash == payload_hash:
+                    return BatchStockOutCommitRead(
+                        movement_count=existing.movement_count,
+                        total_cartons=existing.total_cartons,
+                    )
+                raise DomainError(
+                    "该出库任务或请求已提交过出库，但本次提交的明细或备注与原记录不一致，请先核查库存流水后再操作。",
+                    status_code=409,
+                )
+
         product_ids = list(dict.fromkeys(item.product_id for item in payload.items))
         products = db.scalars(
             select(Product)
@@ -196,6 +331,7 @@ def commit_batch_stock_out(
             )
             if packaging is None:
                 raise DomainError("包装规格已变化，请刷新工作台后重试。", status_code=409)
+            _check_expected_cartons(product, packaging, item.expected_carton_count)
             movements.append(
                 _apply_packaging_movement(
                     db,
@@ -204,6 +340,17 @@ def commit_batch_stock_out(
                     direction="OUT",
                     quantity=item.quantity,
                     remark=payload.remark,
+                )
+            )
+        movement_count = len(movements)
+        total_cartons = sum(movement.quantity for movement in movements)
+        if dedup_key is not None:
+            db.add(
+                BatchOutboundCommit(
+                    idempotency_key=dedup_key,
+                    payload_hash=payload_hash,
+                    movement_count=movement_count,
+                    total_cartons=total_cartons,
                 )
             )
         db.commit()
@@ -215,8 +362,8 @@ def commit_batch_stock_out(
         raise
 
     return BatchStockOutCommitRead(
-        movement_count=len(movements),
-        total_cartons=sum(movement.quantity for movement in movements),
+        movement_count=movement_count,
+        total_cartons=total_cartons,
     )
 
 
@@ -295,6 +442,8 @@ def _apply_packaging_movement(
     direction: MovementDirection,
     quantity: int,
     remark: str | None,
+    idempotency_key: str | None = None,
+    payload_hash: str | None = None,
 ) -> InventoryMovement:
     if not product.is_active:
         raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
@@ -314,6 +463,8 @@ def _apply_packaging_movement(
         packing_qty_snapshot=packaging.packing_qty,
         unit_snapshot=product.unit,
         remark=remark,
+        idempotency_key=idempotency_key,
+        payload_hash=payload_hash,
     )
     db.add(movement)
     db.flush()

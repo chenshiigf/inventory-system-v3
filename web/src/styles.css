@@ -660,6 +660,32 @@ a.dashboard-category-row:hover {
   word-break: break-word;
 }
 
+.products-centered-table .code-cell {
+  align-items: center;
+}
+
+.products-centered-table .code-secondary {
+  max-width: 100%;
+}
+
+.products-centered-table .product-remark-cell {
+  position: relative;
+  justify-content: center;
+  padding-inline: 28px;
+}
+
+.products-centered-table .product-remark-text {
+  flex: 0 1 auto;
+  text-align: center;
+}
+
+.products-centered-table .product-remark-cell .ant-btn {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 .ant-table-cell-fix-right-first {
   border-left: 1px solid var(--border-color);
   box-shadow: -4px 0 10px rgb(15 23 42 / 5%);

@@ -514,6 +514,7 @@ export default function ProductsPage() {
       title: "商品编号",
       key: "code",
       width: 114,
+      align: "center",
       render: (_v, record) => (
         <div className="code-cell">
           <Space size={4}>
@@ -543,6 +544,7 @@ export default function ProductsPage() {
       key: "image",
       className: "product-image-cell",
       width: 132,
+      align: "center",
       render: (_v, record) => (
         <ProductImageThumb
           imagePath={record.image_path}
@@ -553,18 +555,40 @@ export default function ProductsPage() {
       ),
     },
     {
+      title: "尺寸",
+      key: "size",
+      width: 140,
+      align: "center",
+      ellipsis: true,
+      render: (_v, record) =>
+        pageEditMode ? (
+          <Input
+            size="small"
+            maxLength={200}
+            value={pageDrafts[record.id]?.size ?? record.size}
+            onChange={(e) => updatePageDraft(record.id, { size: e.target.value })}
+          />
+        ) : record.size ? (
+          <Tooltip title={record.size} mouseEnterDelay={0.3}>
+            <span>{record.size}</span>
+          </Tooltip>
+        ) : (
+          <span style={{ color: "#9aa4b4" }}>—</span>
+        ),
+    },
+    {
       title: "箱数",
       dataIndex: "total_carton_count",
       key: "total_carton_count",
       width: 96,
-      align: "right",
+      align: "center",
       render: (val: number, record) => {
         const text = (
           <strong
             className={record.packagings.length > 1 ? "packaging-dashed-trigger" : undefined}
             style={val < 0 ? { color: "#cf1322" } : undefined}
           >
-            {val} 箱
+            {val}
           </strong>
         );
         if (record.packagings.length <= 1) {
@@ -593,30 +617,10 @@ export default function ProductsPage() {
       },
     },
     {
-      title: "尺寸",
-      key: "size",
-      width: 140,
-      ellipsis: true,
-      render: (_v, record) =>
-        pageEditMode ? (
-          <Input
-            size="small"
-            maxLength={200}
-            value={pageDrafts[record.id]?.size ?? record.size}
-            onChange={(e) => updatePageDraft(record.id, { size: e.target.value })}
-          />
-        ) : record.size ? (
-          <Tooltip title={record.size} mouseEnterDelay={0.3}>
-            <span>{record.size}</span>
-          </Tooltip>
-        ) : (
-          <span style={{ color: "#9aa4b4" }}>—</span>
-        ),
-    },
-    {
       title: "装箱数",
       key: "packagings",
       width: pageEditMode ? 118 : 92,
+      align: "center",
       render: (_v, record) => {
         if (pageEditMode) {
           return (
@@ -668,6 +672,7 @@ export default function ProductsPage() {
       title: "单位",
       key: "unit",
       width: 70,
+      align: "center",
       render: (_v, record) =>
         pageEditMode ? (
           <Select
@@ -693,7 +698,7 @@ export default function ProductsPage() {
       title: "单价",
       key: "price",
       width: 96,
-      align: "right",
+      align: "center",
       render: (_v, record) =>
         pageEditMode ? (
           <Input
@@ -715,6 +720,7 @@ export default function ProductsPage() {
     {
       title: "备注",
       key: "remark",
+      align: "center",
       render: (_v, record) =>
         pageEditMode ? (
           <Input
@@ -739,6 +745,7 @@ export default function ProductsPage() {
       title: "操作",
       key: "actions",
       width: 144,
+      align: "center",
       fixed: "right",
       render: (_v, record) => {
         const moreItems: MenuProps["items"] = [
@@ -1012,7 +1019,7 @@ export default function ProductsPage() {
       <div className="panel-card">
         <Table
           rowKey="id"
-          className="inventory-compact-table"
+          className="inventory-compact-table products-centered-table"
           columns={columns}
           dataSource={products}
           loading={loading}

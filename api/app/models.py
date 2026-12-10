@@ -212,6 +212,12 @@ class InventoryMovement(Base):
             name="ck_inventory_movements_type_valid",
         ),
         CheckConstraint("quantity > 0", name="ck_inventory_movements_quantity_positive"),
+        Index(
+            "uq_inventory_movements_idempotency_key",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -241,6 +247,8 @@ class InventoryMovement(Base):
     packing_qty_snapshot: Mapped[int | None] = mapped_column(Integer, nullable=True)
     unit_snapshot: Mapped[str | None] = mapped_column(String(3), nullable=True)
     remark: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(), nullable=False, default=utc_now, index=True
     )
@@ -263,3 +271,28 @@ class InventoryMovement(Base):
     @property
     def warehouse_name(self) -> str | None:
         return self.warehouse.name if self.warehouse is not None else None
+
+
+class BatchOutboundCommit(Base):
+    """Durable idempotency ledger for batch stock-out commits."""
+
+    __tablename__ = "batch_outbound_commits"
+    __table_args__ = (
+        CheckConstraint(
+            "movement_count >= 1",
+            name="ck_batch_outbound_commits_movement_count_positive",
+        ),
+        CheckConstraint(
+            "total_cartons >= 1",
+            name="ck_batch_outbound_commits_total_cartons_positive",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    movement_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_cartons: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(), nullable=False, default=utc_now, index=True
+    )

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from fastapi.testclient import TestClient
 
 from app.models import InventoryMovement
+from tests.conftest import TEST_PASSWORD, TEST_USERNAME
 
 
 def _create_product(auth_client: TestClient, *, original_code: str | None = None) -> dict:
@@ -218,3 +220,121 @@ def test_movements_beijing_timezone_date_filter_and_original_code_search(
     by_orig = auth_client.get("/api/inventory-movements?search=TZ-99").json()
     assert by_orig["total"] == 2
     assert by_orig["items"][0]["original_product_code"] == "OLD-TZ-99"
+
+
+def test_batch_outbound_idempotency_conflict_and_concurrency(auth_client: TestClient, app) -> None:
+    prod = _create_product(auth_client, original_code="IDEMP-1")
+    pid = prod["id"]
+    pack_id = prod["packagings"][0]["id"]
+
+    in_res = auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"product_packaging_id": pack_id, "quantity": 10},
+    )
+    assert in_res.status_code == 201
+    movements_before = auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
+
+    # 1. Failed commit must not poison the idempotency_key
+    bad = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [
+                {"product_id": pid, "product_packaging_id": pack_id, "quantity": 3},
+                {"product_id": pid, "product_packaging_id": 999999, "quantity": 1},
+            ],
+            "remark": "失败重试验证",
+            "idempotency_key": "batch-key-1",
+        },
+    )
+    assert bad.status_code == 409
+    assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 10
+
+    # 2. First valid commit with the same key succeeds
+    first = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [{"product_id": pid, "product_packaging_id": pack_id, "quantity": 3}],
+            "remark": "失败重试验证",
+            "idempotency_key": "batch-key-1",
+        },
+    )
+    assert first.status_code == 200
+    assert first.json() == {"movement_count": 1, "total_cartons": 3}
+    assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 7
+    assert (
+        auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
+        == movements_before + 1
+    )
+
+    # 3. Retrying exact same payload with same key replays stored result with no extra deduction
+    replay = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [{"product_id": pid, "product_packaging_id": pack_id, "quantity": 3}],
+            "remark": "失败重试验证",
+            "idempotency_key": "batch-key-1",
+        },
+    )
+    assert replay.status_code == 200
+    assert replay.json() == {"movement_count": 1, "total_cartons": 3}
+    assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 7
+    assert (
+        auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
+        == movements_before + 1
+    )
+
+    # 4. Same key with modified quantity or remark returns 409 conflict without touching stock
+    diff_qty = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [{"product_id": pid, "product_packaging_id": pack_id, "quantity": 4}],
+            "remark": "失败重试验证",
+            "idempotency_key": "batch-key-1",
+        },
+    )
+    assert diff_qty.status_code == 409
+    diff_remark = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [{"product_id": pid, "product_packaging_id": pack_id, "quantity": 3}],
+            "remark": "另一条备注",
+            "idempotency_key": "batch-key-1",
+        },
+    )
+    assert diff_remark.status_code == 409
+    assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 7
+    assert (
+        auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
+        == movements_before + 1
+    )
+
+    # 5. Concurrent duplicate submissions with same key deduct stock only once
+    def _submit_concurrent() -> tuple[int, dict]:
+        with TestClient(app) as c:
+            login = c.post(
+                "/api/auth/login",
+                json={"username": TEST_USERNAME, "password": TEST_PASSWORD},
+            )
+            assert login.status_code == 200
+            resp = c.post(
+                "/api/inventory/batch-outbound/commit",
+                json={
+                    "items": [{"product_id": pid, "product_packaging_id": pack_id, "quantity": 2}],
+                    "remark": "并发重复提交",
+                    "idempotency_key": "concurrent-batch-key",
+                },
+            )
+            return resp.status_code, resp.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: _submit_concurrent(), range(2)))
+
+    assert results == [
+        (200, {"movement_count": 1, "total_cartons": 2}),
+        (200, {"movement_count": 1, "total_cartons": 2}),
+    ]
+    assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 5
+    assert (
+        auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
+        == movements_before + 2
+    )

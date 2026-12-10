@@ -110,6 +110,12 @@ export interface OutboundTaskImageMeta {
   height: number;
 }
 
+export interface OutboundTaskCommitRecord {
+  committed_at: string;
+  movement_count: number;
+  total_cartons: number;
+}
+
 export interface OutboundTaskSession {
   task_id: string;
   status: "queued" | "parsing_field" | "parsing_delivery" | "searching" | "ready" | "error";
@@ -122,6 +128,7 @@ export interface OutboundTaskSession {
   updated_at: string;
   field_images: OutboundTaskImageMeta[];
   delivery_images: OutboundTaskImageMeta[];
+  commit_record?: OutboundTaskCommitRecord | null;
   items: OutboundTaskItem[];
 }
 

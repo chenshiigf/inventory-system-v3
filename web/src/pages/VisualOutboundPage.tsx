@@ -993,10 +993,20 @@ export default function VisualOutboundPage() {
     () => (task?.items ?? []).filter((it) => it.match_confirmed && it.formal_code && it.selected_product),
     [task],
   );
+  const isTaskCommitted = Boolean(task?.commit_record);
+  const committedMessage =
+    committedBanner ??
+    (task?.commit_record
+      ? `批量出库已入账：${task.commit_record.movement_count} 项明细，共 ${task.commit_record.total_cartons} 箱。`
+      : null);
 
   function handleOpenBatchStockOut() {
     if (!task || confirmedItems.length === 0) {
       message.warning("请先选定并确认至少 1 个商品后再带入批量出库。");
+      return;
+    }
+    if (task.commit_record) {
+      message.warning("该识图任务已完成出库，如需再次出库请新建识图任务。");
       return;
     }
 
@@ -1339,11 +1349,11 @@ export default function VisualOutboundPage() {
 
       {task && task.status === "ready" && (
         <>
-          {committedBanner && (
+          {committedMessage && (
             <Alert
               type="success"
               showIcon
-              message={committedBanner}
+              message={committedMessage}
               style={{ marginBottom: 14 }}
             />
           )}
@@ -1361,24 +1371,24 @@ export default function VisualOutboundPage() {
                 <Button
                   size="small"
                   icon={<PlusOutlined />}
-                  disabled={busyItem}
+                  disabled={busyItem || isTaskCommitted}
                   onClick={() => setAddModalOpen(true)}
                 >
                   新增一行
                 </Button>
                 <Button
                   size="small"
-                  disabled={busyItem}
+                  disabled={busyItem || isTaskCommitted}
                   onClick={() => void handleAdoptSuggested()}
                 >
                   一键采纳高置信推荐
                 </Button>
                 <Button
                   type="primary"
-                  disabled={confirmedItems.length === 0 || busyItem}
+                  disabled={confirmedItems.length === 0 || busyItem || isTaskCommitted}
                   onClick={handleOpenBatchStockOut}
                 >
-                  带入批量出库（{confirmedItems.length}）
+                  {isTaskCommitted ? "已完成出库" : `带入批量出库（${confirmedItems.length}）`}
                 </Button>
               </Space>
             </div>
@@ -1390,7 +1400,7 @@ export default function VisualOutboundPage() {
                 key={item.item_id}
                 taskId={task.task_id}
                 item={item}
-                busy={busyItem}
+                busy={busyItem || isTaskCommitted}
                 hasFieldImages={task.field_images.length > 0}
                 onPatch={(itemId, patch) => void handlePatchItem(itemId, patch)}
                 onOpenRecrop={(target) => setRecropTarget(target)}
@@ -1426,6 +1436,7 @@ export default function VisualOutboundPage() {
       <BatchStockOutModal
         open={batchModalOpen}
         productIds={batchProductIds}
+        outboundTaskId={task?.task_id}
         initialQuantities={batchInitialQuantities}
         initialRemark={batchInitialRemark}
         customerCodesByProductId={batchCustomerCodes}

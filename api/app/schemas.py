@@ -436,6 +436,7 @@ class BatchStockOutItem(BaseModel):
     product_id: PositiveInt
     product_packaging_id: PositiveInt
     quantity: PositiveInt
+    expected_carton_count: Annotated[int, Field(strict=True)] | None = None
 
 
 class BatchStockOutCommitRequest(BaseModel):
@@ -443,6 +444,8 @@ class BatchStockOutCommitRequest(BaseModel):
 
     items: list[BatchStockOutItem] = Field(min_length=1, max_length=1000)
     remark: str | None = Field(default=None, max_length=200)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+    outbound_task_id: str | None = Field(default=None, max_length=120)
 
     @field_validator("remark")
     @classmethod
@@ -450,6 +453,14 @@ class BatchStockOutCommitRequest(BaseModel):
         if value is None or not value.strip():
             return None
         return value
+
+    @field_validator("idempotency_key", "outbound_task_id")
+    @classmethod
+    def strip_optional_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
     @model_validator(mode="after")
     def packaging_rows_must_be_unique_and_bounded(self) -> "BatchStockOutCommitRequest":
@@ -473,6 +484,8 @@ class StockMovementCreate(BaseModel):
     packing_qty: PositiveInt | None = None
     quantity: PositiveInt
     remark: str | None = Field(default=None, max_length=2000)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+    expected_carton_count: Annotated[int, Field(strict=True)] | None = None
 
     @field_validator("remark")
     @classmethod
@@ -481,6 +494,14 @@ class StockMovementCreate(BaseModel):
             return None
         return value
 
+    @field_validator("idempotency_key")
+    @classmethod
+    def strip_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
 
 class StockAdjustmentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -488,6 +509,8 @@ class StockAdjustmentCreate(BaseModel):
     product_packaging_id: PositiveInt
     actual_carton_count: Annotated[int, Field(strict=True)]
     remark: str = Field(max_length=2000)
+    idempotency_key: str | None = Field(default=None, max_length=120)
+    expected_carton_count: Annotated[int, Field(strict=True)] | None = None
 
     @field_validator("remark")
     @classmethod
@@ -496,6 +519,14 @@ class StockAdjustmentCreate(BaseModel):
         if not trimmed:
             raise ValueError("调整原因不能为空")
         return trimmed
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def strip_idempotency_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 class InventoryMovementRead(BaseModel):

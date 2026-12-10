@@ -1,6 +1,6 @@
 import { Alert, Button, Input, InputNumber, Modal, Space, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import { formatPackagingLabel } from "@/lib/formatters";
@@ -18,12 +18,26 @@ export interface BatchPackagingHint {
 interface BatchStockOutModalProps {
   open: boolean;
   productIds: number[];
+  outboundTaskId?: string;
   initialQuantities?: Record<number, number>;
   initialRemark?: string;
   customerCodesByProductId?: Record<number, string>;
   packagingHints?: Record<number, BatchPackagingHint>;
   onCancel: () => void;
   onSuccess: (result: BatchStockOutCommitResult) => Promise<void> | void;
+}
+
+function createClientRequestKey(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
 interface BatchStockOutRow {
@@ -43,6 +57,7 @@ interface BatchStockOutRow {
 export default function BatchStockOutModal({
   open,
   productIds,
+  outboundTaskId,
   initialQuantities,
   initialRemark,
   customerCodesByProductId,
@@ -56,6 +71,15 @@ export default function BatchStockOutModal({
   const [products, setProducts] = useState<BatchStockOutProduct[]>([]);
   const [quantities, setQuantities] = useState<Record<number, number | null>>({});
   const [remark, setRemark] = useState("");
+  const requestKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    if (open && !outboundTaskId) {
+      requestKeyRef.current = createClientRequestKey();
+    } else if (!open) {
+      requestKeyRef.current = "";
+    }
+  }, [open, outboundTaskId]);
 
   useEffect(() => {
     if (!open || productIds.length === 0) {
@@ -134,7 +158,7 @@ export default function BatchStockOutModal({
   }, [rows, quantities]);
 
   async function handleSubmit() {
-    if (hasError || validItems.length === 0) {
+    if (submitting || hasError || validItems.length === 0) {
       return;
     }
     setSubmitting(true);
@@ -143,6 +167,8 @@ export default function BatchStockOutModal({
       const result = await api.commitBatchStockOut({
         items: validItems,
         remark: remark.trim() || null,
+        outbound_task_id: outboundTaskId ?? null,
+        idempotency_key: outboundTaskId ? null : requestKeyRef.current || null,
       });
       await onSuccess(result);
     } catch (err) {

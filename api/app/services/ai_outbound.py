@@ -912,6 +912,7 @@ class VisualOutboundService:
             "updated_at": now_iso,
             "field_images": field_meta,
             "delivery_images": delivery_meta,
+            "commit_record": None,
             "items": [],
         }
         _atomic_write_json(task_dir / "session.json", session)
@@ -1238,6 +1239,40 @@ class VisualOutboundService:
                 session["error_message"] = err_msg or type(exc).__name__
                 return self._write_session(task_id, session)
 
+    @staticmethod
+    def _ensure_not_committed(session: dict[str, Any]) -> None:
+        if session.get("commit_record"):
+            raise DomainError(
+                "该识图任务已完成出库，不能再修改；如需再次出库请新建识图任务。",
+                status_code=409,
+            )
+
+    def mark_task_committed(
+        self,
+        task_id: str,
+        *,
+        movement_count: int,
+        total_cartons: int,
+    ) -> None:
+        if not TASK_ID_RE.match(task_id):
+            return
+        target = (self.work_dir / task_id).resolve()
+        if target.parent != self.work_dir or not (target / "session.json").is_file():
+            return
+        with self._get_task_lock(task_id):
+            session_path = target / "session.json"
+            if not session_path.is_file():
+                return
+            session = self._read_session(task_id)
+            if session.get("commit_record"):
+                return
+            session["commit_record"] = {
+                "committed_at": _utc_now_iso(),
+                "movement_count": movement_count,
+                "total_cartons": total_cartons,
+            }
+            self._write_session(task_id, session)
+
     def update_item(
         self,
         task_id: str,
@@ -1247,6 +1282,7 @@ class VisualOutboundService:
     ) -> dict[str, Any]:
         with self._get_task_lock(task_id):
             session = self._read_session(task_id)
+            self._ensure_not_committed(session)
             target = next((it for it in session["items"] if it["item_id"] == item_id), None)
             if target is None:
                 raise DomainError(f"商品行 {item_id} 不存在。", status_code=404)
@@ -1305,6 +1341,7 @@ class VisualOutboundService:
         resolved_transport = transport if transport is not None else self.http_transport
         with self._get_task_lock(task_id):
             session = self._read_session(task_id)
+            self._ensure_not_committed(session)
             target = next((it for it in session["items"] if it["item_id"] == item_id), None)
             if target is None:
                 raise DomainError(f"商品行 {item_id} 不存在。", status_code=404)
@@ -1367,6 +1404,7 @@ class VisualOutboundService:
         resolved_transport = transport if transport is not None else self.http_transport
         with self._get_task_lock(task_id):
             session = self._read_session(task_id)
+            self._ensure_not_committed(session)
             next_idx = max((int(it["item_index"]) for it in session["items"]), default=0) + 1
             item_id = f"item_{uuid.uuid4().hex[:6]}"
 
@@ -1413,6 +1451,7 @@ class VisualOutboundService:
     def delete_item(self, task_id: str, item_id: str) -> dict[str, Any]:
         with self._get_task_lock(task_id):
             session = self._read_session(task_id)
+            self._ensure_not_committed(session)
             before = len(session["items"])
             session["items"] = [it for it in session["items"] if it["item_id"] != item_id]
             if len(session["items"]) == before:

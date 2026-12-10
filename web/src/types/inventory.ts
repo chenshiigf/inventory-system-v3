@@ -192,6 +192,8 @@ export interface BatchStockOutCommitItem {
 export interface BatchStockOutCommitRequest {
   items: BatchStockOutCommitItem[];
   remark?: string | null;
+  idempotency_key?: string | null;
+  outbound_task_id?: string | null;
 }
 
 export interface BatchStockOutCommitResult {
