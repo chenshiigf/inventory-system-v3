@@ -1,8 +1,8 @@
 import { Alert, Input, InputNumber, Modal, Radio, Select } from "antd";
 import { useEffect, useState } from "react";
 import * as api from "@/api/inventory";
-import { formatPackagingLabel } from "@/lib/formatters";
-import type { InventoryMovement, Product } from "@/types/inventory";
+import { formatPackagingLabel, formatStockCount, formatStockUnit } from "@/lib/formatters";
+import type { InventoryMovement, Product, StockMovementCreatePayload } from "@/types/inventory";
 
 interface StockMovementModalProps {
   open: boolean;
@@ -19,7 +19,7 @@ export default function StockMovementModal({
   onCancel,
   onSuccess,
 }: StockMovementModalProps) {
-  const [useNewPacking, setUseNewPacking] = useState(false);
+  const [inMode, setInMode] = useState<"existing" | "new" | "loose">("existing");
   const [packagingId, setPackagingId] = useState<number | undefined>(undefined);
   const [newPackingQty, setNewPackingQty] = useState<number | null>(null);
   const [quantity, setQuantity] = useState<number | null>(1);
@@ -32,14 +32,17 @@ export default function StockMovementModal({
       return;
     }
     setError(null);
-    setUseNewPacking(false);
     setNewPackingQty(null);
     setQuantity(1);
     setRemark("");
     if (mode === "OUT") {
+      setInMode("existing");
       const firstInStock = product.packagings.find((p) => p.carton_count > 0);
       setPackagingId(firstInStock?.id ?? product.packagings[0]?.id);
     } else {
+      const onlyLoose =
+        product.packagings.length === 1 && product.packagings[0].stock_unit_type === "loose";
+      setInMode(onlyLoose ? "loose" : "existing");
       setPackagingId(product.packagings[0]?.id);
     }
   }, [open, mode, product]);
@@ -48,7 +51,17 @@ export default function StockMovementModal({
     return null;
   }
 
-  const selectedPackaging = product.packagings.find((p) => p.id === packagingId) ?? null;
+  const existingLoose = product.packagings.find((p) => p.stock_unit_type === "loose") ?? null;
+  const selectedPackaging =
+    mode === "IN" && inMode === "loose"
+      ? existingLoose
+      : product.packagings.find((p) => p.id === packagingId) ?? null;
+
+  const isLooseTarget =
+    (mode === "IN" && inMode === "loose") ||
+    selectedPackaging?.stock_unit_type === "loose";
+  const unitLabel = isLooseTarget ? formatStockUnit("loose", product.unit) : "箱";
+
   const projectedAfterOut =
     mode === "OUT" &&
     selectedPackaging &&
@@ -65,22 +78,28 @@ export default function StockMovementModal({
       setError("数量须为正整数。");
       return;
     }
-    if (mode === "IN" && useNewPacking) {
+    if (mode === "IN" && inMode === "new") {
       if (!newPackingQty || !Number.isSafeInteger(newPackingQty) || newPackingQty <= 0) {
         setError("新包装的每箱装箱数须为正整数。");
         return;
       }
-    } else if (!packagingId) {
+    } else if (!(mode === "IN" && inMode === "loose") && !packagingId) {
       setError("请选择包装规格。");
       return;
     }
 
     setSubmitting(true);
     try {
-      const payload =
-        mode === "IN" && useNewPacking
-          ? { packing_qty: newPackingQty, quantity, remark: remark.trim() || null }
-          : { product_packaging_id: packagingId, quantity, remark: remark.trim() || null };
+      let payload: StockMovementCreatePayload;
+      if (mode === "IN" && inMode === "new") {
+        payload = { packing_qty: newPackingQty, quantity, remark: remark.trim() || null };
+      } else if (mode === "IN" && inMode === "loose") {
+        payload = existingLoose
+          ? { product_packaging_id: existingLoose.id, quantity, remark: remark.trim() || null }
+          : { stock_unit_type: "loose", quantity, remark: remark.trim() || null };
+      } else {
+        payload = { product_packaging_id: packagingId, quantity, remark: remark.trim() || null };
+      }
       const movement =
         mode === "IN"
           ? await api.createStockIn(product.id, payload)
@@ -108,22 +127,33 @@ export default function StockMovementModal({
           <Alert
             type="warning"
             showIcon
-            message={`出库后该包装库存将为 ${projectedAfterOut} 箱（负库存）。`}
+            message={`出库后该${isLooseTarget ? "散件" : "包装"}库存将为 ${projectedAfterOut} ${unitLabel}（负库存）。`}
           />
         )}
         {error && <Alert type="error" showIcon message={error} />}
 
         {mode === "IN" && (
           <Radio.Group
-            value={useNewPacking ? "new" : "existing"}
-            onChange={(e) => setUseNewPacking(e.target.value === "new")}
+            value={inMode}
+            onChange={(e) => setInMode(e.target.value as "existing" | "new" | "loose")}
           >
             <Radio value="existing">选择已有包装</Radio>
             <Radio value="new">按新装箱数入库</Radio>
+            <Radio value="loose">按散件入库（pcs/set）</Radio>
           </Radio.Group>
         )}
 
-        {mode === "IN" && useNewPacking ? (
+        {mode === "IN" && inMode === "loose" ? (
+          <Alert
+            type="info"
+            showIcon
+            message={
+              existingLoose
+                ? `当前散件库存：${formatStockCount(existingLoose.carton_count, "loose", product.unit)}`
+                : `首次按散件入库，将自动建立散件库存（按 ${formatStockUnit("loose", product.unit)} 计数）`
+            }
+          />
+        ) : mode === "IN" && inMode === "new" ? (
           <label>
             <div style={{ marginBottom: 4, fontWeight: 500 }}>每箱装箱数 *</div>
             <InputNumber
@@ -143,7 +173,7 @@ export default function StockMovementModal({
               value={packagingId}
               options={product.packagings.map((p) => ({
                 value: p.id,
-                label: `${formatPackagingLabel(p.packing_qty, product.unit)}（当前 ${p.carton_count} 箱）`,
+                label: `${formatPackagingLabel(p.packing_qty, product.unit, p.stock_unit_type ?? "carton")}（当前 ${formatStockCount(p.carton_count, p.stock_unit_type, product.unit)}）`,
               }))}
               onChange={(val) => setPackagingId(val)}
             />
@@ -152,7 +182,13 @@ export default function StockMovementModal({
 
         <label>
           <div style={{ marginBottom: 4, fontWeight: 500 }}>
-            {mode === "IN" ? "入库箱数 *" : "出库箱数 *"}
+            {mode === "IN"
+              ? isLooseTarget
+                ? `入库数量（${unitLabel}）*`
+                : "入库箱数 *"
+              : isLooseTarget
+                ? `出库数量（${unitLabel}）*`
+                : "出库箱数 *"}
           </div>
           <InputNumber
             style={{ width: "100%" }}

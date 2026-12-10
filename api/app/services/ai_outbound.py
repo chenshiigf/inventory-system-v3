@@ -77,6 +77,10 @@ DELIVERY_SHEET_PROMPT = """你是仓库出库单视觉识别助手。请仔细�
 _SIMPLE_QTY_RE = re.compile(
     r"^\s*(\d+)\s*(?:箱|件|ctn|ctns)?\s*[×xX*]\s*(\d+)\s*([a-zA-Z\u4e00-\u9fff]*)\s*$"
 )
+_LOOSE_QTY_RE = re.compile(
+    r"^\s*(\d+)\s*(pcs|pc|ps|pes|pce|p|set|sets|个|套)\s*$",
+    re.IGNORECASE,
+)
 _SPLIT_PAIR_RE = re.compile(r"(\d+)\s*(?:箱|件|ctn|ctns)?\s*[×xX*]\s*(\d+)")
 _CLEARANCE_RE = re.compile(r"完|清仓|发完")
 _UNIT_ALIAS_MAP = {
@@ -86,8 +90,10 @@ _UNIT_ALIAS_MAP = {
     "pes": "pcs",
     "pce": "pcs",
     "pcs": "pcs",
+    "个": "pcs",
     "set": "set",
     "sets": "set",
+    "套": "set",
 }
 
 
@@ -97,9 +103,16 @@ class ParsedQuantity:
     packing_qty: int | None
     unit: str
     raw: str
+    loose_qty: int | None = None
+
+    @property
+    def is_loose(self) -> bool:
+        return self.loose_qty is not None and self.loose_qty > 0
 
     @property
     def is_valid(self) -> bool:
+        if self.is_loose:
+            return True
         return (
             self.cartons is not None
             and self.packing_qty is not None
@@ -109,6 +122,8 @@ class ParsedQuantity:
 
     @property
     def total(self) -> int | None:
+        if self.is_loose:
+            return self.loose_qty
         if not self.is_valid:
             return None
         assert self.cartons is not None and self.packing_qty is not None
@@ -549,14 +564,25 @@ def parse_quantity_spec(text: object) -> ParsedQuantity:
     if not raw:
         return ParsedQuantity(None, None, "", "")
     m = _SIMPLE_QTY_RE.match(raw)
-    if not m:
-        return ParsedQuantity(None, None, "", raw)
-    return ParsedQuantity(
-        cartons=int(m.group(1)),
-        packing_qty=int(m.group(2)),
-        unit=normalize_unit_alias(m.group(3)),
-        raw=raw,
-    )
+    if m:
+        return ParsedQuantity(
+            cartons=int(m.group(1)),
+            packing_qty=int(m.group(2)),
+            unit=normalize_unit_alias(m.group(3)),
+            raw=raw,
+        )
+    lm = _LOOSE_QTY_RE.match(raw)
+    if lm:
+        qty = int(lm.group(1))
+        if qty > 0:
+            return ParsedQuantity(
+                cartons=None,
+                packing_qty=None,
+                unit=normalize_unit_alias(lm.group(2)),
+                raw=raw,
+                loose_qty=qty,
+            )
+    return ParsedQuantity(None, None, "", raw)
 
 
 def compare_quantities(field_qty: object, delivery_qty: object) -> QuantityComparison:
@@ -574,8 +600,7 @@ def compare_quantities(field_qty: object, delivery_qty: object) -> QuantityCompa
         detail = ["含拆箱/备注，需人工核对"] if has_split_or_note else ["数量格式不完整"]
         return QuantityComparison("CHECK", "待核对", detail, True, f.total, d.total, f.unit or d.unit)
 
-    assert f.cartons is not None and f.packing_qty is not None and f.total is not None
-    assert d.cartons is not None and d.packing_qty is not None and d.total is not None
+    assert f.total is not None and d.total is not None
 
     if not f.unit or not d.unit:
         return QuantityComparison("CHECK", "待核对", ["缺少单位，需人工核对"], True, f.total, d.total, f.unit or d.unit)
@@ -593,9 +618,36 @@ def compare_quantities(field_qty: object, delivery_qty: object) -> QuantityCompa
     unit = d.unit
     total1 = f.total
     total2 = d.total
+    dt = total2 - total1
+
+    if f.is_loose or d.is_loose:
+        if dt == 0:
+            if f.is_loose and d.is_loose:
+                return QuantityComparison("MATCH", "一致", [f"散件共 {total2}{unit}"], False, total1, total2, unit)
+            return QuantityComparison(
+                "CHECK",
+                "箱装/散件写法不同",
+                [f"总件数一致 ({total2}{unit})"],
+                True,
+                total1,
+                total2,
+                unit,
+            )
+        word = "少发" if dt < 0 else "多发"
+        return QuantityComparison(
+            "DIFF",
+            f"{word} {abs(dt)}{unit}",
+            [f"散件总数{word} {abs(dt)}{unit}"],
+            True,
+            total1,
+            total2,
+            unit,
+        )
+
+    assert f.cartons is not None and f.packing_qty is not None
+    assert d.cartons is not None and d.packing_qty is not None
     dc = d.cartons - f.cartons
     dp = d.packing_qty - f.packing_qty
-    dt = total2 - total1
 
     if dc == 0 and dp == 0:
         return QuantityComparison("MATCH", "一致", [f"共 {total2}{unit}"], False, total1, total2, unit)
@@ -647,11 +699,14 @@ def extract_outbound_prefill_qty(
 
     cartons: int | None = None
     packing_qty: int | None = None
+    loose_qty: int | None = None
     source: str | None = None
     raw_text = ""
     is_split_carton = False
 
-    if d.is_valid:
+    if d.is_loose:
+        loose_qty, source, raw_text = d.loose_qty, "delivery", d.raw
+    elif d.is_valid:
         cartons, packing_qty, source, raw_text = d.cartons, d.packing_qty, "delivery", d.raw
     elif delivery_qty.strip():
         pairs = _SPLIT_PAIR_RE.findall(delivery_qty)
@@ -664,7 +719,9 @@ def extract_outbound_prefill_qty(
             is_split_carton = "+" in delivery_qty or len(pairs) > 1
 
     if source is None:
-        if f.is_valid:
+        if f.is_loose:
+            loose_qty, source, raw_text = f.loose_qty, "field", f.raw
+        elif f.is_valid:
             cartons, packing_qty, source, raw_text = f.cartons, f.packing_qty, "field", f.raw
         elif field_qty.strip():
             pairs = _SPLIT_PAIR_RE.findall(field_qty)
@@ -681,6 +738,7 @@ def extract_outbound_prefill_qty(
     return {
         "cartons": cartons,
         "packing_qty": packing_qty,
+        "loose_qty": loose_qty,
         "source": source,
         "is_clearance": is_clearance,
         "is_split_carton": is_split_carton,
@@ -726,7 +784,7 @@ def _annotate_candidates_packing(
             pack_qtys = [
                 int(pk["packing_qty"])
                 for pk in prod.get("packagings", [])
-                if pk.get("packing_qty") is not None
+                if pk.get("stock_unit_type", "carton") == "carton" and pk.get("packing_qty") is not None
             ]
             remark_qty = _parse_int_remark(prod.get("remark"))
             source: str | None = None
@@ -1253,6 +1311,7 @@ class VisualOutboundService:
         *,
         movement_count: int,
         total_cartons: int,
+        total_loose_qty: int = 0,
     ) -> None:
         if not TASK_ID_RE.match(task_id):
             return
@@ -1270,6 +1329,7 @@ class VisualOutboundService:
                 "committed_at": _utc_now_iso(),
                 "movement_count": movement_count,
                 "total_cartons": total_cartons,
+                "total_loose_qty": total_loose_qty,
             }
             self._write_session(task_id, session)
 

@@ -3,11 +3,12 @@ import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
-import { formatPackagingLabel } from "@/lib/formatters";
+import { formatPackagingLabel, formatStockCount } from "@/lib/formatters";
 import type {
   BatchStockOutCommitResult,
   BatchStockOutProduct,
   ProductUnit,
+  StockUnitType,
 } from "@/types/inventory";
 
 export interface BatchPackagingHint {
@@ -50,6 +51,7 @@ interface BatchStockOutRow {
   unit: ProductUnit | null;
   warehouseName: string | null;
   packagingId: number;
+  stockUnitType: StockUnitType;
   packingQty: number | null;
   cartonCount: number;
 }
@@ -126,6 +128,7 @@ export default function BatchStockOutModal({
           unit: product.unit,
           warehouseName: product.warehouse_name,
           packagingId: pkg.id,
+          stockUnitType: pkg.stock_unit_type ?? "carton",
           packingQty: pkg.packing_qty,
           cartonCount: pkg.carton_count,
         });
@@ -134,8 +137,9 @@ export default function BatchStockOutModal({
     return list;
   }, [products]);
 
-  const { totalCartons, validItems, hasError } = useMemo(() => {
-    let total = 0;
+  const { totalCartons, totalLooseQty, validItems, hasError } = useMemo(() => {
+    let cartons = 0;
+    let loose = 0;
     let invalid = false;
     const items: Array<{ product_id: number; product_packaging_id: number; quantity: number }> = [];
     for (const row of rows) {
@@ -147,14 +151,18 @@ export default function BatchStockOutModal({
         invalid = true;
         continue;
       }
-      total += qty;
+      if (row.stockUnitType === "loose") {
+        loose += qty;
+      } else {
+        cartons += qty;
+      }
       items.push({
         product_id: row.productId,
         product_packaging_id: row.packagingId,
         quantity: qty,
       });
     }
-    return { totalCartons: total, validItems: items, hasError: invalid };
+    return { totalCartons: cartons, totalLooseQty: loose, validItems: items, hasError: invalid };
   }, [rows, quantities]);
 
   async function handleSubmit() {
@@ -231,7 +239,7 @@ export default function BatchStockOutModal({
         const hint = packagingHints?.[row.packagingId];
         return (
           <Space direction="vertical" size={2}>
-            <span>{formatPackagingLabel(row.packingQty, row.unit)}</span>
+            <span>{formatPackagingLabel(row.packingQty, row.unit, row.stockUnitType)}</span>
             {hint?.tags?.map((tag, idx) => (
               <Tag key={idx} color="purple" style={{ marginInlineEnd: 0, whiteSpace: "normal" }}>
                 {tag}
@@ -245,14 +253,16 @@ export default function BatchStockOutModal({
       title: "当前库存",
       dataIndex: "cartonCount",
       key: "cartonCount",
-      width: 90,
+      width: 100,
       align: "right",
-      render: (val: number) => (
-        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
+      render: (val: number, row) => (
+        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>
+          {formatStockCount(val, row.stockUnitType, row.unit)}
+        </strong>
       ),
     },
     {
-      title: "出库箱数",
+      title: "出库数量",
       key: "quantity",
       width: 150,
       render: (_v, row) => {
@@ -279,7 +289,7 @@ export default function BatchStockOutModal({
                   setQuantities((prev) => ({ ...prev, [row.packagingId]: row.cartonCount }))
                 }
               >
-                出完清零（{row.cartonCount}箱）
+                出完清零（{formatStockCount(row.cartonCount, row.stockUnitType, row.unit)}）
               </Button>
             )}
           </Space>
@@ -287,9 +297,9 @@ export default function BatchStockOutModal({
       },
     },
     {
-      title: "出库后箱数",
+      title: "出库后库存",
       key: "afterCartonCount",
-      width: 105,
+      width: 110,
       align: "right",
       render: (_v, row) => {
         const val = quantities[row.packagingId] ?? null;
@@ -299,19 +309,23 @@ export default function BatchStockOutModal({
         const after = row.cartonCount - val;
         return (
           <strong style={{ color: after < 0 ? "#cf1322" : after === 0 ? "#1677ff" : undefined }}>
-            {after} 箱
+            {formatStockCount(after, row.stockUnitType, row.unit)}
           </strong>
         );
       },
     },
   ];
 
+  const totalParts: string[] = [];
+  if (totalCartons > 0) totalParts.push(`${totalCartons} 箱`);
+  if (totalLooseQty > 0) totalParts.push(`${totalLooseQty} 散件`);
+
   return (
     <Modal
       title={`批量出库（已选 ${productIds.length} 款商品）`}
       open={open}
       width={showCustomerCode ? 1080 : 960}
-      okText={`确认出库（共 ${totalCartons} 箱）`}
+      okText={totalParts.length > 0 ? `确认出库（共 ${totalParts.join(" + ")}）` : "确认出库"}
       cancelText="取消"
       confirmLoading={submitting}
       okButtonProps={{ disabled: loading || hasError || validItems.length === 0 }}

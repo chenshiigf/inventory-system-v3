@@ -35,14 +35,19 @@ def _hash_json(obj: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _stock_unit_label(packaging: ProductPackaging, product: Product) -> str:
+    return (product.unit or "pcs") if packaging.stock_unit_type == "loose" else "箱"
+
+
 def _check_expected_cartons(
     product: Product,
     packaging: ProductPackaging,
     expected: int | None,
 ) -> None:
     if expected is not None and packaging.carton_count != expected:
+        unit_label = _stock_unit_label(packaging, product)
         raise DomainError(
-            f"商品 {product.product_code or product.id} 当前库存已变为 {packaging.carton_count} 箱（预期 {expected} 箱），请刷新核对后重试。",
+            f"商品 {product.product_code or product.id} 当前库存已变为 {packaging.carton_count} {unit_label}（预期 {expected} {unit_label}），请刷新核对后重试。",
             status_code=409,
         )
 
@@ -82,6 +87,7 @@ def create_stock_movement(
                 "movement_type": direction,
                 "product_id": product_id,
                 "product_packaging_id": payload.product_packaging_id,
+                "stock_unit_type": payload.stock_unit_type,
                 "packing_qty": payload.packing_qty,
                 "quantity": payload.quantity,
                 "remark": payload.remark,
@@ -195,6 +201,7 @@ def create_stock_adjustment(
             before_carton_count=before,
             after_carton_count=after,
             packing_qty_snapshot=packaging.packing_qty,
+            stock_unit_type_snapshot=packaging.stock_unit_type,
             unit_snapshot=product.unit,
             remark=payload.remark,
             idempotency_key=dedup_key,
@@ -246,6 +253,7 @@ def get_batch_stock_out_preview(
                 packagings=[
                     BatchStockOutPackagingRead(
                         id=packaging.id,
+                        stock_unit_type=packaging.stock_unit_type,
                         packing_qty=packaging.packing_qty,
                         carton_count=packaging.carton_count,
                         sort_order=packaging.sort_order,
@@ -305,6 +313,7 @@ def commit_batch_stock_out(
                     return BatchStockOutCommitRead(
                         movement_count=existing.movement_count,
                         total_cartons=existing.total_cartons,
+                        total_loose_qty=existing.total_loose_qty,
                     )
                 raise DomainError(
                     "该出库任务或请求已提交过出库，但本次提交的明细或备注与原记录不一致，请先核查库存流水后再操作。",
@@ -343,7 +352,16 @@ def commit_batch_stock_out(
                 )
             )
         movement_count = len(movements)
-        total_cartons = sum(movement.quantity for movement in movements)
+        total_cartons = sum(
+            movement.quantity
+            for movement in movements
+            if movement.stock_unit_type_snapshot == "carton"
+        )
+        total_loose_qty = sum(
+            movement.quantity
+            for movement in movements
+            if movement.stock_unit_type_snapshot == "loose"
+        )
         if dedup_key is not None:
             db.add(
                 BatchOutboundCommit(
@@ -351,6 +369,7 @@ def commit_batch_stock_out(
                     payload_hash=payload_hash,
                     movement_count=movement_count,
                     total_cartons=total_cartons,
+                    total_loose_qty=total_loose_qty,
                 )
             )
         db.commit()
@@ -364,6 +383,7 @@ def commit_batch_stock_out(
     return BatchStockOutCommitRead(
         movement_count=movement_count,
         total_cartons=total_cartons,
+        total_loose_qty=total_loose_qty,
     )
 
 
@@ -461,6 +481,7 @@ def _apply_packaging_movement(
         before_carton_count=before,
         after_carton_count=after,
         packing_qty_snapshot=packaging.packing_qty,
+        stock_unit_type_snapshot=packaging.stock_unit_type,
         unit_snapshot=product.unit,
         remark=remark,
         idempotency_key=idempotency_key,
@@ -484,6 +505,31 @@ def _resolve_packaging(
         )
         if packaging is None:
             raise DomainError("product_packaging_id 不属于该商品。", status_code=422)
+        if (
+            payload.stock_unit_type is not None
+            and packaging.stock_unit_type != payload.stock_unit_type
+        ):
+            raise DomainError("所选包装规格与库存单位类型不匹配。", status_code=422)
+        return packaging
+
+    if payload.stock_unit_type == "loose":
+        existing_loose = next(
+            (row for row in product.packagings if row.stock_unit_type == "loose"),
+            None,
+        )
+        if existing_loose is not None:
+            return existing_loose
+        if direction == "OUT":
+            raise DomainError("该商品尚未建立散件库存，无法按散件出库。", status_code=422)
+        packaging = ProductPackaging(
+            product_id=product.id,
+            stock_unit_type="loose",
+            packing_qty=None,
+            carton_count=0,
+            sort_order=max((row.sort_order for row in product.packagings), default=-1) + 1,
+        )
+        db.add(packaging)
+        db.flush()
         return packaging
 
     if direction == "OUT":
@@ -492,7 +538,11 @@ def _resolve_packaging(
         raise DomainError("入库请选择已有包装规格或填写新的装箱数。", status_code=422)
 
     existing = next(
-        (row for row in product.packagings if row.packing_qty == payload.packing_qty),
+        (
+            row
+            for row in product.packagings
+            if row.stock_unit_type == "carton" and row.packing_qty == payload.packing_qty
+        ),
         None,
     )
     if existing is not None:
@@ -500,6 +550,7 @@ def _resolve_packaging(
 
     packaging = ProductPackaging(
         product_id=product.id,
+        stock_unit_type="carton",
         packing_qty=payload.packing_qty,
         carton_count=0,
         sort_order=max((row.sort_order for row in product.packagings), default=-1) + 1,

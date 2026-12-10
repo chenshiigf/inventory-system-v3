@@ -111,7 +111,7 @@ def test_stock_in_out_adjust_and_batch_outbound(auth_client: TestClient) -> None
         },
     )
     assert ok_batch.status_code == 200
-    assert ok_batch.json() == {"movement_count": 2, "total_cartons": 7}
+    assert ok_batch.json() == {"movement_count": 2, "total_cartons": 7, "total_loose_qty": 0}
     after_batch = auth_client.get(f"/api/products/{pid}").json()
     assert after_batch["total_carton_count"] == 4  # pack1=5, pack2=-1
 
@@ -259,7 +259,7 @@ def test_batch_outbound_idempotency_conflict_and_concurrency(auth_client: TestCl
         },
     )
     assert first.status_code == 200
-    assert first.json() == {"movement_count": 1, "total_cartons": 3}
+    assert first.json() == {"movement_count": 1, "total_cartons": 3, "total_loose_qty": 0}
     assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 7
     assert (
         auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
@@ -276,7 +276,7 @@ def test_batch_outbound_idempotency_conflict_and_concurrency(auth_client: TestCl
         },
     )
     assert replay.status_code == 200
-    assert replay.json() == {"movement_count": 1, "total_cartons": 3}
+    assert replay.json() == {"movement_count": 1, "total_cartons": 3, "total_loose_qty": 0}
     assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 7
     assert (
         auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
@@ -330,11 +330,171 @@ def test_batch_outbound_idempotency_conflict_and_concurrency(auth_client: TestCl
         results = list(pool.map(lambda _: _submit_concurrent(), range(2)))
 
     assert results == [
-        (200, {"movement_count": 1, "total_cartons": 2}),
-        (200, {"movement_count": 1, "total_cartons": 2}),
+        (200, {"movement_count": 1, "total_cartons": 2, "total_loose_qty": 0}),
+        (200, {"movement_count": 1, "total_cartons": 2, "total_loose_qty": 0}),
     ]
     assert auth_client.get(f"/api/products/{pid}").json()["total_carton_count"] == 5
     assert (
         auth_client.get(f"/api/inventory-movements?product_id={pid}").json()["total"]
         == movements_before + 2
     )
+
+
+def test_loose_stock_lifecycle_and_mixed_batch_outbound(auth_client: TestClient) -> None:
+    wh = auth_client.post("/api/warehouses", json={"name": "散货测试仓"}).json()
+    root = auth_client.post("/api/categories", json={"name": "散货大类"}).json()
+    child = auth_client.post("/api/categories", json={"name": "散货小类", "parent_id": root["id"]}).json()
+
+    # Reject invalid loose packaging definitions
+    bad_loose_qty = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "packagings": [{"stock_unit_type": "loose", "packing_qty": 12}],
+        },
+    )
+    assert bad_loose_qty.status_code == 422
+
+    bad_dup_loose = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "packagings": [
+                {"stock_unit_type": "loose", "packing_qty": None},
+                {"stock_unit_type": "loose", "packing_qty": None},
+            ],
+        },
+    )
+    assert bad_dup_loose.status_code == 422
+
+    # Create carton product, then add loose stock via IN(stock_unit_type="loose")
+    prod = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "unit": "pcs",
+            "packagings": [{"stock_unit_type": "carton", "packing_qty": 24}],
+        },
+    ).json()
+    pid = prod["id"]
+    carton_pkg_id = prod["packagings"][0]["id"]
+
+    # Loose OUT before loose bucket exists -> 422
+    no_loose_out = auth_client.post(
+        f"/api/products/{pid}/stock/out",
+        json={"stock_unit_type": "loose", "quantity": 5},
+    )
+    assert no_loose_out.status_code == 422
+
+    # First loose IN auto-creates single loose bucket
+    in_loose_1 = auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"stock_unit_type": "loose", "quantity": 100, "remark": "散件采购"},
+    )
+    assert in_loose_1.status_code == 201
+    mv1 = in_loose_1.json()
+    loose_pkg_id = mv1["product_packaging_id"]
+    assert mv1["stock_unit_type_snapshot"] == "loose"
+    assert mv1["packing_qty_snapshot"] is None
+    assert mv1["after_carton_count"] == 100
+
+    # Second loose IN reuses the same loose bucket
+    in_loose_2 = auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"stock_unit_type": "loose", "quantity": 25},
+    )
+    assert in_loose_2.status_code == 201
+    assert in_loose_2.json()["product_packaging_id"] == loose_pkg_id
+    assert in_loose_2.json()["after_carton_count"] == 125
+
+    detail = auth_client.get(f"/api/products/{pid}").json()
+    assert detail["total_carton_count"] == 0
+    assert detail["loose_qty"] == 125
+
+    # Cannot switch stocked loose packaging to carton
+    bad_switch = auth_client.patch(
+        f"/api/products/{pid}",
+        json={
+            "packagings": [
+                {"id": carton_pkg_id, "stock_unit_type": "carton", "packing_qty": 24},
+                {"id": loose_pkg_id, "stock_unit_type": "carton", "packing_qty": 12},
+            ]
+        },
+    )
+    assert bad_switch.status_code == 409
+
+    # Batch edit rejects setting packing_qty on loose packaging
+    bad_batch_edit = auth_client.post(
+        "/api/products/batch/edit",
+        json={
+            "items": [
+                {
+                    "product_id": pid,
+                    "updated_at": detail["updated_at"],
+                    "packagings": [{"id": loose_pkg_id, "previous_packing_qty": None, "packing_qty": 12}],
+                }
+            ],
+            "confirm_stocked_packing": True,
+        },
+    )
+    assert bad_batch_edit.status_code == 422
+
+    # Loose-only batch stock-out (succeeds with total_cartons=0, total_loose_qty=140 -> negative -15)
+    loose_batch = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [{"product_id": pid, "product_packaging_id": loose_pkg_id, "quantity": 140}],
+            "remark": "散件整批出库",
+            "idempotency_key": "loose-batch-1",
+        },
+    )
+    assert loose_batch.status_code == 200
+    assert loose_batch.json() == {"movement_count": 1, "total_cartons": 0, "total_loose_qty": 140}
+
+    # Replay returns exact stored loose total
+    loose_replay = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [{"product_id": pid, "product_packaging_id": loose_pkg_id, "quantity": 140}],
+            "remark": "散件整批出库",
+            "idempotency_key": "loose-batch-1",
+        },
+    )
+    assert loose_replay.status_code == 200
+    assert loose_replay.json() == {"movement_count": 1, "total_cartons": 0, "total_loose_qty": 140}
+
+    # Negative loose stock appears under stock_max=-1
+    assert auth_client.get("/api/products?stock_max=-1").json()["total"] == 1
+
+    # Stock adjust loose back to 10, then mixed carton + loose batch stock-out
+    adj = auth_client.post(
+        f"/api/products/{pid}/stock/adjust",
+        json={"product_packaging_id": loose_pkg_id, "actual_carton_count": 10, "remark": "散件实盘"},
+    )
+    assert adj.status_code == 201
+    assert adj.json()["stock_unit_type_snapshot"] == "loose"
+    assert adj.json()["after_carton_count"] == 10
+
+    auth_client.post(
+        f"/api/products/{pid}/stock/in",
+        json={"product_packaging_id": carton_pkg_id, "quantity": 4},
+    )
+    mixed_batch = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [
+                {"product_id": pid, "product_packaging_id": carton_pkg_id, "quantity": 2},
+                {"product_id": pid, "product_packaging_id": loose_pkg_id, "quantity": 3},
+            ],
+            "remark": "混合出库",
+        },
+    )
+    assert mixed_batch.status_code == 200
+    assert mixed_batch.json() == {"movement_count": 2, "total_cartons": 2, "total_loose_qty": 3}
+
+    final_prod = auth_client.get(f"/api/products/{pid}").json()
+    assert final_prod["total_carton_count"] == 2
+    assert final_prod["loose_qty"] == 7

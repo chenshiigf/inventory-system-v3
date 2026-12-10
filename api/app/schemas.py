@@ -18,6 +18,7 @@ from pydantic import (
 
 
 ProductUnit = Literal["pcs", "set"]
+StockUnitType = Literal["carton", "loose"]
 MovementType = Literal["IN", "OUT", "ADJUST"]
 ProductSize = Annotated[str, StringConstraints(max_length=200)]
 PositiveInt = Annotated[int, Field(gt=0, strict=True)]
@@ -58,10 +59,16 @@ def validate_image_path(value: str | None) -> str | None:
 def _validate_packaging_rules(
     packagings: list["ProductPackagingCreate | ProductPackagingUpdate"],
 ) -> None:
-    quantities = [packaging.packing_qty for packaging in packagings]
-    if len(quantities) > 1 and any(qty is None for qty in quantities):
+    loose_rows = [p for p in packagings if p.stock_unit_type == "loose"]
+    carton_rows = [p for p in packagings if p.stock_unit_type == "carton"]
+    if len(loose_rows) > 1:
+        raise ValueError("同一商品最多只能有 1 个散件库存规格")
+    if any(p.packing_qty is not None for p in loose_rows):
+        raise ValueError("散件库存不能填写每箱装箱数")
+    carton_qtys = [p.packing_qty for p in carton_rows]
+    if len(carton_qtys) > 1 and any(qty is None for qty in carton_qtys):
         raise ValueError("多包装规格的每箱装箱数不能为空")
-    if len(quantities) != len(set(quantities)):
+    if len(carton_qtys) != len(set(carton_qtys)):
         raise ValueError("packagings cannot contain duplicate packing_qty values")
 
 
@@ -94,6 +101,7 @@ class WarehouseSummaryRead(BaseModel):
     sort_order: int
     product_count: int
     carton_count: int
+    loose_qty: int = 0
 
 
 # --- Categories (2-level, no code) ---
@@ -146,8 +154,15 @@ class ProductImageUploadRead(BaseModel):
 class ProductPackagingCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    stock_unit_type: StockUnitType = "carton"
     packing_qty: PositiveInt | None = None
     carton_count: Literal[0] = 0
+
+    @model_validator(mode="after")
+    def validate_loose_packing_qty(self) -> "ProductPackagingCreate":
+        if self.stock_unit_type == "loose" and self.packing_qty is not None:
+            raise ValueError("散件库存不能填写每箱装箱数")
+        return self
 
 
 class ProductPackagingUpdate(BaseModel):
@@ -156,13 +171,21 @@ class ProductPackagingUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: PositiveInt | None = None
+    stock_unit_type: StockUnitType = "carton"
     packing_qty: PositiveInt | None = None
+
+    @model_validator(mode="after")
+    def validate_loose_packing_qty(self) -> "ProductPackagingUpdate":
+        if self.stock_unit_type == "loose" and self.packing_qty is not None:
+            raise ValueError("散件库存不能填写每箱装箱数")
+        return self
 
 
 class ProductPackagingRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    stock_unit_type: StockUnitType = "carton"
     packing_qty: int | None
     carton_count: int
     sort_order: int
@@ -282,6 +305,7 @@ class ProductRead(BaseModel):
     remark: str | None
     packagings: list[ProductPackagingRead]
     total_carton_count: int
+    loose_qty: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -409,6 +433,7 @@ class BatchStockOutPreviewRequest(ProductBatchIdsRequest):
 
 class BatchStockOutPackagingRead(BaseModel):
     id: int
+    stock_unit_type: StockUnitType = "carton"
     packing_qty: int | None
     carton_count: int
     sort_order: int
@@ -474,18 +499,26 @@ class BatchStockOutCommitRequest(BaseModel):
 
 class BatchStockOutCommitRead(BaseModel):
     movement_count: int = Field(ge=1)
-    total_cartons: int = Field(ge=1)
+    total_cartons: int = Field(ge=0)
+    total_loose_qty: int = Field(default=0, ge=0)
 
 
 class StockMovementCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     product_packaging_id: PositiveInt | None = None
+    stock_unit_type: StockUnitType | None = None
     packing_qty: PositiveInt | None = None
     quantity: PositiveInt
     remark: str | None = Field(default=None, max_length=2000)
     idempotency_key: str | None = Field(default=None, max_length=120)
     expected_carton_count: Annotated[int, Field(strict=True)] | None = None
+
+    @model_validator(mode="after")
+    def validate_loose_movement(self) -> "StockMovementCreate":
+        if self.stock_unit_type == "loose" and self.packing_qty is not None:
+            raise ValueError("散件出入库不能指定每箱装箱数")
+        return self
 
     @field_validator("remark")
     @classmethod
@@ -545,6 +578,7 @@ class InventoryMovementRead(BaseModel):
     before_carton_count: int
     after_carton_count: int
     packing_qty_snapshot: int | None
+    stock_unit_type_snapshot: StockUnitType = "carton"
     unit_snapshot: str | None
     remark: str | None
     created_at: datetime
@@ -565,18 +599,22 @@ class DashboardCategoryDistributionRead(BaseModel):
     category_name: str
     product_count: int
     carton_count: int
+    loose_qty: int = 0
 
 
 class DashboardWarehouseDistributionRead(BaseModel):
     warehouse_id: int
     warehouse_name: str
     carton_count: int
+    loose_qty: int = 0
 
 
 class DashboardSummaryRead(BaseModel):
     active_product_count: int
     total_carton_count: int
+    total_loose_qty: int = 0
     zero_stock_product_count: int
+    loose_product_count: int = 0
     category_distribution: list[DashboardCategoryDistributionRead]
     warehouse_distribution: list[DashboardWarehouseDistributionRead]
 
@@ -591,6 +629,7 @@ class DataImportIssueRead(BaseModel):
 
 
 class DataImportPreviewPackagingRead(BaseModel):
+    stock_unit_type: StockUnitType = "carton"
     packing_qty: int | None
     carton_count: int
 
@@ -618,6 +657,7 @@ class DataImportPreviewSummaryRead(BaseModel):
     packaging_count: int
     image_count: int
     total_initial_cartons: int
+    total_initial_loose_qty: int = 0
     warning_count: int
 
 
@@ -637,6 +677,7 @@ class DataImportCommitRead(BaseModel):
     image_count: int
     initial_movement_count: int
     total_initial_cartons: int
+    total_initial_loose_qty: int = 0
     first_product_code: str | None
     last_product_code: str | None
     created_product_codes: list[str]
@@ -647,6 +688,7 @@ class DataExportSummaryRead(BaseModel):
     packaging_count: int
     image_count: int
     total_carton_count: int
+    total_loose_qty: int = 0
     estimated_image_bytes: int
 
 

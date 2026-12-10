@@ -53,6 +53,7 @@ def commit_batch_stock_out(
                 payload.outbound_task_id,
                 movement_count=result.movement_count,
                 total_cartons=result.total_cartons,
+                total_loose_qty=result.total_loose_qty,
             )
     return result
 

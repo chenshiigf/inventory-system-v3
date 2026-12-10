@@ -97,12 +97,21 @@ export default function WarehousesPage() {
       render: (val: number) => val.toLocaleString("zh-CN"),
     },
     {
-      title: "当前总箱数",
+      title: "当前库存",
       dataIndex: "carton_count",
       key: "carton_count",
-      width: 140,
+      width: 180,
       align: "center",
-      render: (val: number) => `${val.toLocaleString("zh-CN")} 箱`,
+      render: (val: number, record) => (
+        <span>
+          {val.toLocaleString("zh-CN")} 箱
+          {record.loose_qty !== 0 && (
+            <span style={{ color: "#08979c", marginLeft: 6 }}>
+              + {record.loose_qty.toLocaleString("zh-CN")} 散件
+            </span>
+          )}
+        </span>
+      ),
     },
     {
       title: "操作",

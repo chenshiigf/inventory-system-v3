@@ -171,8 +171,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
-                    "quantity": {"type": "integer", "minimum": 1, "description": "入库箱数，正整数。"},
-                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（匹配已有或新增包装，单包装可省略）。"},
+                    "quantity": {"type": "integer", "minimum": 1, "description": "入库数量（箱数或散件个数），正整数。"},
+                    "stock_unit_type": {
+                        "type": "string",
+                        "enum": ["carton", "loose"],
+                        "description": "库存单位类型：carton(按箱，默认) 或 loose(按散件 pcs/set 个数)。",
+                    },
+                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（按箱入库且多包装或新增包装时填写；散件入库勿填）。"},
                     "remark": {"type": "string", "description": "入库备注。"},
                 },
                 "required": ["product_code", "quantity"],
@@ -189,8 +194,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
-                    "quantity": {"type": "integer", "minimum": 1, "description": "出库箱数，正整数。"},
-                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装商品必填，单包装可省略）。"},
+                    "quantity": {"type": "integer", "minimum": 1, "description": "出库数量（箱数或散件个数），正整数。"},
+                    "stock_unit_type": {
+                        "type": "string",
+                        "enum": ["carton", "loose"],
+                        "description": "库存单位类型：carton(按箱) 或 loose(按散件 pcs/set)；单规格可省略。",
+                    },
+                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装商品必填，散件勿填）。"},
                     "remark": {"type": "string", "description": "出库备注。"},
                 },
                 "required": ["product_code", "quantity"],
@@ -207,9 +217,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "product_code": {"type": "string", "description": "商品系统编号，如 251110。"},
-                    "actual_carton_count": {"type": "integer", "description": "盘点后的实际箱数（可为 0 或整数）。"},
+                    "actual_carton_count": {"type": "integer", "description": "盘点后的实际数量（整箱为箱数，散件为 pcs/set 个数，可为 0 或负数）。"},
                     "remark": {"type": "string", "description": "盘点调整原因（必填）。"},
-                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装商品必填，单包装可省略）。"},
+                    "stock_unit_type": {
+                        "type": "string",
+                        "enum": ["carton", "loose"],
+                        "description": "库存单位类型：carton(按箱) 或 loose(按散件)；单规格可省略。",
+                    },
+                    "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装商品必填，散件勿填）。"},
                 },
                 "required": ["product_code", "actual_carton_count", "remark"],
                 "additionalProperties": False,
@@ -231,7 +246,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                             "type": "object",
                             "properties": {
                                 "product_code": {"type": "string", "description": "商品系统编号。"},
-                                "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装必填）。"},
+                                "stock_unit_type": {
+                                    "type": "string",
+                                    "enum": ["carton", "loose"],
+                                    "description": "可选，指定 carton(按箱) 或 loose(按散件)。",
+                                },
+                                "packing_qty": {"type": "integer", "minimum": 1, "description": "每箱装箱数（多包装必填，散件勿填）。"},
                                 "quantity": {"type": "integer", "minimum": 1},
                             },
                             "required": ["product_code", "quantity"],
@@ -260,10 +280,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "unit": {"type": ["string", "null"], "enum": ["pcs", "set", None]},
                     "price": {"type": ["number", "string", "null"], "description": "单价，非负数，最多两位小数。"},
                     "remark": {"type": ["string", "null"]},
+                    "stock_unit_type": {
+                        "type": "string",
+                        "enum": ["carton", "loose"],
+                        "description": "默认规格类型：carton(整箱，默认) 或 loose(散件按 pcs/set)。",
+                    },
                     "packing_qtys": {
                         "type": "array",
                         "items": {"type": ["integer", "null"], "minimum": 1},
-                        "description": "各包装规格每箱装箱数；单包装留空可传 [null] 或省略。",
+                        "description": "各包装规格每箱装箱数；单包装留空可传 [null] 或省略；stock_unit_type=loose 时请省略。",
                     },
                 },
                 "required": ["category_id", "warehouse_id"],
@@ -407,7 +432,25 @@ def _format_product_label(product: Product) -> str:
     return code
 
 
-def _format_packaging_label(packing_qty: int | None, unit: str | None) -> str:
+def _optional_stock_unit_type(value: Any, field_name: str = "stock_unit_type") -> str | None:
+    if value is None:
+        return None
+    if value not in {"carton", "loose"}:
+        raise DomainError(f"参数 {field_name} 仅支持 'carton' 或 'loose'。", status_code=422)
+    return str(value)
+
+
+def _format_stock_unit(stock_unit_type: str, unit: str | None) -> str:
+    return (unit or "pcs") if stock_unit_type == "loose" else "箱"
+
+
+def _format_packaging_label(
+    packing_qty: int | None,
+    unit: str | None,
+    stock_unit_type: str = "carton",
+) -> str:
+    if stock_unit_type == "loose":
+        return f"散件（按 {unit or 'pcs'}）"
     if packing_qty is None:
         return "单包装（未填装箱数）"
     unit_suffix = f" {unit}" if unit else ""
@@ -468,8 +511,10 @@ def _serialize_product(
         "price": str(product.price) if product.price is not None else None,
         "remark": product.remark,
         "total_carton_count": product.total_carton_count,
+        "loose_qty": product.loose_qty,
         "packagings": [
             {
+                "stock_unit_type": pkg.stock_unit_type,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
             }
@@ -511,8 +556,10 @@ def _serialize_product_card(
         "unit": product.unit,
         "price": str(product.price) if product.price is not None else None,
         "total_carton_count": product.total_carton_count,
+        "loose_qty": product.loose_qty,
         "packagings": [
             {
+                "stock_unit_type": pkg.stock_unit_type,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
             }
@@ -568,7 +615,8 @@ def _describe_packagings(product: Product) -> str:
     if not product.packagings:
         return "暂无包装规格"
     parts = [
-        f"{_format_packaging_label(pkg.packing_qty, product.unit)}（当前 {pkg.carton_count} 箱）"
+        f"{_format_packaging_label(pkg.packing_qty, product.unit, pkg.stock_unit_type)}"
+        f"（当前 {pkg.carton_count} {_format_stock_unit(pkg.stock_unit_type, product.unit)}）"
         for pkg in product.packagings
     ]
     return "、".join(parts)
@@ -578,9 +626,27 @@ def _resolve_existing_packaging(
     product: Product,
     *,
     packing_qty: int | None,
+    stock_unit_type: str | None = None,
 ) -> ProductPackaging:
+    if stock_unit_type == "loose":
+        if packing_qty is not None:
+            raise DomainError("散件库存操作不能指定每箱装箱数 packing_qty。", status_code=422)
+        match = next((row for row in product.packagings if row.stock_unit_type == "loose"), None)
+        if match is None:
+            raise DomainError(
+                f"商品 {_format_product_label(product)} 尚未建立散件库存。可选规格：{_describe_packagings(product)}",
+                status_code=422,
+            )
+        return match
     if packing_qty is not None:
-        match = next((row for row in product.packagings if row.packing_qty == packing_qty), None)
+        match = next(
+            (
+                row
+                for row in product.packagings
+                if row.stock_unit_type == "carton" and row.packing_qty == packing_qty
+            ),
+            None,
+        )
         if match is None:
             raise DomainError(
                 f"商品 {_format_product_label(product)} 不存在装箱数为 {packing_qty} 的包装规格。"
@@ -588,12 +654,23 @@ def _resolve_existing_packaging(
                 status_code=422,
             )
         return match
+    if stock_unit_type == "carton":
+        carton_rows = [row for row in product.packagings if row.stock_unit_type == "carton"]
+        if len(carton_rows) == 1:
+            return carton_rows[0]
+        if not carton_rows:
+            raise DomainError(f"商品 {_format_product_label(product)} 暂无整箱包装规格。", status_code=409)
+        raise DomainError(
+            f"商品 {_format_product_label(product)} 有多个整箱包装规格，请先确认要操作哪一个（传 packing_qty）："
+            f"{_describe_packagings(product)}",
+            status_code=422,
+        )
     if len(product.packagings) == 1:
         return product.packagings[0]
     if not product.packagings:
         raise DomainError(f"商品 {_format_product_label(product)} 暂无任何包装规格。", status_code=409)
     raise DomainError(
-        f"商品 {_format_product_label(product)} 有多个包装规格，请先确认要操作哪一个（传 packing_qty）："
+        f"商品 {_format_product_label(product)} 有多个库存规格，请先确认要操作哪一个（传 stock_unit_type 或 packing_qty）："
         f"{_describe_packagings(product)}",
         status_code=422,
     )
@@ -773,6 +850,7 @@ def execute_read_tool(
                     "before_carton_count": item.before_carton_count,
                     "after_carton_count": item.after_carton_count,
                     "packing_qty_snapshot": item.packing_qty_snapshot,
+                    "stock_unit_type_snapshot": item.stock_unit_type_snapshot,
                     "unit_snapshot": item.unit_snapshot,
                     "remark": item.remark,
                     "created_at_beijing": _format_beijing_time(item.created_at),
@@ -808,11 +886,13 @@ def build_action_proposal(db: Session, name: str, args: dict[str, Any]) -> Actio
 def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
     product_code = _require_product_code(args.get("product_code"))
     quantity = _require_strict_int(args.get("quantity"), "quantity", minimum=1)
+    stock_unit_type = _optional_stock_unit_type(args.get("stock_unit_type"))
     packing_qty = _optional_strict_int(args.get("packing_qty"), "packing_qty", minimum=1)
     remark = args.get("remark")
 
     try:
         validated = StockMovementCreate(
+            stock_unit_type=stock_unit_type,
             packing_qty=packing_qty,
             quantity=quantity,
             remark=remark,
@@ -825,51 +905,97 @@ def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
         raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
 
     is_new_packaging = False
-    if validated.packing_qty is not None:
-        existing = next((row for row in product.packagings if row.packing_qty == validated.packing_qty), None)
-        if existing is not None:
+    target_unit_type = "carton"
+    if validated.stock_unit_type == "loose":
+        target_unit_type = "loose"
+        existing_loose = next(
+            (row for row in product.packagings if row.stock_unit_type == "loose"),
+            None,
+        )
+        if existing_loose is not None:
             payload_data = {
                 "product_id": product.id,
-                "product_packaging_id": existing.id,
+                "product_packaging_id": existing_loose.id,
+                "stock_unit_type": "loose",
                 "packing_qty": None,
                 "quantity": validated.quantity,
                 "remark": validated.remark,
             }
-            before = existing.carton_count
-            pkg_label = _format_packaging_label(existing.packing_qty, product.unit)
+            before = existing_loose.carton_count
+            pkg_label = _format_packaging_label(None, product.unit, "loose")
         else:
             is_new_packaging = True
             payload_data = {
                 "product_id": product.id,
                 "product_packaging_id": None,
+                "stock_unit_type": "loose",
+                "packing_qty": None,
+                "quantity": validated.quantity,
+                "remark": validated.remark,
+            }
+            before = 0
+            pkg_label = f"{_format_packaging_label(None, product.unit, 'loose')}（将新增散件规格）"
+    elif validated.packing_qty is not None:
+        existing = next(
+            (
+                row
+                for row in product.packagings
+                if row.stock_unit_type == "carton" and row.packing_qty == validated.packing_qty
+            ),
+            None,
+        )
+        if existing is not None:
+            payload_data = {
+                "product_id": product.id,
+                "product_packaging_id": existing.id,
+                "stock_unit_type": "carton",
+                "packing_qty": None,
+                "quantity": validated.quantity,
+                "remark": validated.remark,
+            }
+            before = existing.carton_count
+            pkg_label = _format_packaging_label(existing.packing_qty, product.unit, "carton")
+        else:
+            is_new_packaging = True
+            payload_data = {
+                "product_id": product.id,
+                "product_packaging_id": None,
+                "stock_unit_type": "carton",
                 "packing_qty": validated.packing_qty,
                 "quantity": validated.quantity,
                 "remark": validated.remark,
             }
             before = 0
-            pkg_label = f"{_format_packaging_label(validated.packing_qty, product.unit)}（将新增该包装规格）"
+            pkg_label = f"{_format_packaging_label(validated.packing_qty, product.unit, 'carton')}（将新增该包装规格）"
     else:
-        packaging = _resolve_existing_packaging(product, packing_qty=None)
+        packaging = _resolve_existing_packaging(
+            product,
+            packing_qty=None,
+            stock_unit_type=validated.stock_unit_type,
+        )
+        target_unit_type = packaging.stock_unit_type
         payload_data = {
             "product_id": product.id,
             "product_packaging_id": packaging.id,
+            "stock_unit_type": packaging.stock_unit_type,
             "packing_qty": None,
             "quantity": validated.quantity,
             "remark": validated.remark,
         }
         before = packaging.carton_count
-        pkg_label = _format_packaging_label(packaging.packing_qty, product.unit)
+        pkg_label = _format_packaging_label(packaging.packing_qty, product.unit, packaging.stock_unit_type)
 
     after = before + validated.quantity
+    unit_label = _format_stock_unit(target_unit_type, product.unit)
     lines = [
         f"商品：{_format_product_label(product)}",
         f"仓库：{product.warehouse_name or '未指定'}",
         f"包装规格：{pkg_label}",
-        f"库存变动：{before} 箱 → {after} 箱（入库 +{validated.quantity} 箱）",
+        f"库存变动：{before} {unit_label} → {after} {unit_label}（入库 +{validated.quantity} {unit_label}）",
     ]
     if validated.remark:
         lines.append(f"备注：{validated.remark}")
-    warnings = ["确认后将自动为该商品新增一条包装规格。"] if is_new_packaging else []
+    warnings = ["确认后将自动为该商品新增一条库存规格。"] if is_new_packaging else []
 
     return ActionProposal(
         action_type="stock_in",
@@ -887,11 +1013,13 @@ def _propose_stock_in(db: Session, args: dict[str, Any]) -> ActionProposal:
 def _propose_stock_out(db: Session, args: dict[str, Any]) -> ActionProposal:
     product_code = _require_product_code(args.get("product_code"))
     quantity = _require_strict_int(args.get("quantity"), "quantity", minimum=1)
+    stock_unit_type = _optional_stock_unit_type(args.get("stock_unit_type"))
     packing_qty = _optional_strict_int(args.get("packing_qty"), "packing_qty", minimum=1)
     remark = args.get("remark")
 
     try:
         validated = StockMovementCreate(
+            stock_unit_type=stock_unit_type,
             packing_qty=packing_qty,
             quantity=quantity,
             remark=remark,
@@ -903,21 +1031,26 @@ def _propose_stock_out(db: Session, args: dict[str, Any]) -> ActionProposal:
     if not product.is_active:
         raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
 
-    packaging = _resolve_existing_packaging(product, packing_qty=validated.packing_qty)
+    packaging = _resolve_existing_packaging(
+        product,
+        packing_qty=validated.packing_qty,
+        stock_unit_type=validated.stock_unit_type,
+    )
+    unit_label = _format_stock_unit(packaging.stock_unit_type, product.unit)
     before = packaging.carton_count
     after = before - validated.quantity
     lines = [
         f"商品：{_format_product_label(product)}",
         f"仓库：{product.warehouse_name or '未指定'}",
-        f"包装规格：{_format_packaging_label(packaging.packing_qty, product.unit)}",
-        f"库存变动：{before} 箱 → {after} 箱（出库 -{validated.quantity} 箱）",
+        f"包装规格：{_format_packaging_label(packaging.packing_qty, product.unit, packaging.stock_unit_type)}",
+        f"库存变动：{before} {unit_label} → {after} {unit_label}（出库 -{validated.quantity} {unit_label}）",
     ]
     if validated.remark:
         lines.append(f"备注：{validated.remark}")
 
     warnings = []
     if after < 0:
-        warnings.append(f"出库后库存将变为负值（{after} 箱），请确认实物库存无误后再执行。")
+        warnings.append(f"出库后库存将变为负值（{after} {unit_label}），请确认实物库存无误后再执行。")
 
     return ActionProposal(
         action_type="stock_out",
@@ -946,13 +1079,18 @@ def _propose_stock_out(db: Session, args: dict[str, Any]) -> ActionProposal:
 def _propose_stock_adjust(db: Session, args: dict[str, Any]) -> ActionProposal:
     product_code = _require_product_code(args.get("product_code"))
     actual_carton_count = _require_strict_int(args.get("actual_carton_count"), "actual_carton_count")
+    stock_unit_type = _optional_stock_unit_type(args.get("stock_unit_type"))
     packing_qty = _optional_strict_int(args.get("packing_qty"), "packing_qty", minimum=1)
     remark_raw = args.get("remark")
     if not isinstance(remark_raw, str) or not remark_raw.strip():
         raise DomainError("盘点调整必须填写调整原因。", status_code=422)
 
     product = _load_product_by_code(db, product_code)
-    packaging = _resolve_existing_packaging(product, packing_qty=packing_qty)
+    packaging = _resolve_existing_packaging(
+        product,
+        packing_qty=packing_qty,
+        stock_unit_type=stock_unit_type,
+    )
 
     try:
         validated = StockAdjustmentCreate(
@@ -968,18 +1106,19 @@ def _propose_stock_adjust(db: Session, args: dict[str, Any]) -> ActionProposal:
     if before == after:
         raise DomainError("实际库存与当前库存一致，无需调整。", status_code=409)
 
+    unit_label = _format_stock_unit(packaging.stock_unit_type, product.unit)
     diff = after - before
     diff_text = f"+{diff}" if diff > 0 else str(diff)
     lines = [
         f"商品：{_format_product_label(product)}",
         f"仓库：{product.warehouse_name or '未指定'}",
-        f"包装规格：{_format_packaging_label(packaging.packing_qty, product.unit)}",
-        f"盘点变动：{before} 箱 → {after} 箱（差异 {diff_text} 箱）",
+        f"包装规格：{_format_packaging_label(packaging.packing_qty, product.unit, packaging.stock_unit_type)}",
+        f"盘点变动：{before} {unit_label} → {after} {unit_label}（差异 {diff_text} {unit_label}）",
         f"调整原因：{validated.remark}",
     ]
     warnings = []
     if after < 0:
-        warnings.append(f"调整后库存为负值（{after} 箱），请确认是否录错。")
+        warnings.append(f"调整后库存为负值（{after} {unit_label}），请确认是否录错。")
 
     return ActionProposal(
         action_type="stock_adjust",
@@ -1023,12 +1162,17 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
     warnings: list[str] = []
     snapshots: list[dict[str, int]] = []
     total_cartons = 0
+    total_loose_qty = 0
 
     for idx, entry in enumerate(raw_items, start=1):
         if not isinstance(entry, dict):
             raise DomainError(f"第 {idx} 行明细格式无效。", status_code=422)
         product_code = _require_product_code(entry.get("product_code"), f"items[{idx}].product_code")
         quantity = _require_strict_int(entry.get("quantity"), f"items[{idx}].quantity", minimum=1)
+        stock_unit_type = _optional_stock_unit_type(
+            entry.get("stock_unit_type"),
+            f"items[{idx}].stock_unit_type",
+        )
         packing_qty = _optional_strict_int(
             entry.get("packing_qty"),
             f"items[{idx}].packing_qty",
@@ -1042,7 +1186,11 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
                 raise DomainError(f"商品 {_format_product_label(product)} 已停用，不能出库。", status_code=409)
             product_cache[product_code] = product
 
-        packaging = _resolve_existing_packaging(product, packing_qty=packing_qty)
+        packaging = _resolve_existing_packaging(
+            product,
+            packing_qty=packing_qty,
+            stock_unit_type=stock_unit_type,
+        )
         pair = (product.id, packaging.id)
         if pair in seen_pairs:
             raise DomainError(f"商品 {_format_product_label(product)} 的同一包装规格重复出现。", status_code=422)
@@ -1050,7 +1198,11 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
 
         before = packaging.carton_count
         after = before - quantity
-        total_cartons += quantity
+        if packaging.stock_unit_type == "loose":
+            total_loose_qty += quantity
+        else:
+            total_cartons += quantity
+        unit_label = _format_stock_unit(packaging.stock_unit_type, product.unit)
         resolved_items.append(
             {
                 "product_id": product.id,
@@ -1066,11 +1218,12 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
             }
         )
         lines.append(
-            f"{idx}. {_format_product_label(product)} · {_format_packaging_label(packaging.packing_qty, product.unit)}："
-            f"{before} → {after} 箱（-{quantity} 箱）"
+            f"{idx}. {_format_product_label(product)} · "
+            f"{_format_packaging_label(packaging.packing_qty, product.unit, packaging.stock_unit_type)}："
+            f"{before} → {after} {unit_label}（-{quantity} {unit_label}）"
         )
         if after < 0:
-            warnings.append(f"{_format_product_label(product)} 出库后将变为 {after} 箱。")
+            warnings.append(f"{_format_product_label(product)} 出库后将变为 {after} {unit_label}。")
 
     try:
         validated = BatchStockOutCommitRequest(
@@ -1080,7 +1233,15 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
-    summary_lines = [f"共 {len(validated.items)} 项出库明细，合计出库 {total_cartons} 箱：", *lines]
+    total_parts: list[str] = []
+    if total_cartons > 0:
+        total_parts.append(f"{total_cartons} 箱")
+    if total_loose_qty > 0:
+        total_parts.append(f"{total_loose_qty} 散件")
+    summary_lines = [
+        f"共 {len(validated.items)} 项出库明细，合计出库 {' + '.join(total_parts)}：",
+        *lines,
+    ]
     if validated.remark:
         summary_lines.append(f"统一备注：{validated.remark}")
 
@@ -1104,10 +1265,15 @@ def _propose_batch_stock_out(db: Session, args: dict[str, Any]) -> ActionProposa
 def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal:
     category_id = _require_strict_int(args.get("category_id"), "category_id", minimum=1)
     warehouse_id = _require_strict_int(args.get("warehouse_id"), "warehouse_id", minimum=1)
+    stock_unit_type = _optional_stock_unit_type(args.get("stock_unit_type")) or "carton"
 
     raw_packing_qtys = args.get("packing_qtys")
-    if raw_packing_qtys is None or raw_packing_qtys == []:
+    if stock_unit_type == "loose":
+        if raw_packing_qtys not in (None, [], [None]):
+            raise DomainError("散件商品建档不能填写装箱数 packing_qtys。", status_code=422)
         packing_qtys: list[int | None] = [None]
+    elif raw_packing_qtys is None or raw_packing_qtys == []:
+        packing_qtys = [None]
     else:
         if not isinstance(raw_packing_qtys, list):
             raise DomainError("packing_qtys 必须是数组。", status_code=422)
@@ -1126,7 +1292,14 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
             unit=args.get("unit"),
             price=price_val,
             remark=args.get("remark"),
-            packagings=[ProductPackagingCreate(packing_qty=qty, carton_count=0) for qty in packing_qtys],
+            packagings=[
+                ProductPackagingCreate(
+                    stock_unit_type=stock_unit_type,  # type: ignore[arg-type]
+                    packing_qty=qty,
+                    carton_count=0,
+                )
+                for qty in packing_qtys
+            ],
         )
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
@@ -1134,11 +1307,15 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
     category_label = _category_display_name(db, validated.category_id)
     warehouse_label = _warehouse_display_name(db, validated.warehouse_id)
 
-    pkg_text = "、".join(_format_packaging_label(pkg.packing_qty, validated.unit) for pkg in validated.packagings)
+    pkg_text = "、".join(
+        _format_packaging_label(pkg.packing_qty, validated.unit, pkg.stock_unit_type)
+        for pkg in validated.packagings
+    )
+    init_unit = _format_stock_unit(stock_unit_type, validated.unit)
     lines = [
         f"仓库：{warehouse_label}",
         f"分类：{category_label}",
-        f"包装规格：{pkg_text}（初始库存均为 0 箱）",
+        f"库存规格：{pkg_text}（初始库存均为 0 {init_unit}）",
     ]
     if validated.original_product_code:
         lines.append(f"原货号：{validated.original_product_code}")
@@ -1166,6 +1343,7 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
             "unit": validated.unit,
             "price": str(validated.price) if validated.price is not None else None,
             "remark": validated.remark,
+            "stock_unit_type": stock_unit_type,
             "packing_qtys": [pkg.packing_qty for pkg in validated.packagings],
         },
         snapshots=[],
@@ -1377,14 +1555,16 @@ def commit_action(
             direction="IN",
             payload=StockMovementCreate(
                 product_packaging_id=payload.get("product_packaging_id"),
+                stock_unit_type=payload.get("stock_unit_type"),
                 packing_qty=payload.get("packing_qty"),
                 quantity=payload["quantity"],
                 remark=payload.get("remark"),
             ),
         )
         code = movement.product_code or f"#{movement.product_id}"
+        unit_label = _format_stock_unit(movement.stock_unit_type_snapshot, movement.unit_snapshot)
         summary = (
-            f"已完成入库：{code}，{movement.before_carton_count} → {movement.after_carton_count} 箱"
+            f"已完成入库：{code}，{movement.before_carton_count} → {movement.after_carton_count} {unit_label}"
         )
         return summary, {"movement_id": movement.id, "after_carton_count": movement.after_carton_count}
 
@@ -1400,8 +1580,9 @@ def commit_action(
             ),
         )
         code = movement.product_code or f"#{movement.product_id}"
+        unit_label = _format_stock_unit(movement.stock_unit_type_snapshot, movement.unit_snapshot)
         summary = (
-            f"已完成出库：{code}，{movement.before_carton_count} → {movement.after_carton_count} 箱"
+            f"已完成出库：{code}，{movement.before_carton_count} → {movement.after_carton_count} {unit_label}"
         )
         return summary, {"movement_id": movement.id, "after_carton_count": movement.after_carton_count}
 
@@ -1416,8 +1597,9 @@ def commit_action(
             ),
         )
         code = movement.product_code or f"#{movement.product_id}"
+        unit_label = _format_stock_unit(movement.stock_unit_type_snapshot, movement.unit_snapshot)
         summary = (
-            f"已完成盘点调整：{code}，{movement.before_carton_count} → {movement.after_carton_count} 箱"
+            f"已完成盘点调整：{code}，{movement.before_carton_count} → {movement.after_carton_count} {unit_label}"
         )
         return summary, {"movement_id": movement.id, "after_carton_count": movement.after_carton_count}
 
@@ -1429,10 +1611,16 @@ def commit_action(
                 remark=payload.get("remark"),
             ),
         )
-        summary = f"已完成批量出库：{result.movement_count} 项明细，共 {result.total_cartons} 箱"
+        total_parts: list[str] = []
+        if result.total_cartons > 0:
+            total_parts.append(f"{result.total_cartons} 箱")
+        if result.total_loose_qty > 0:
+            total_parts.append(f"{result.total_loose_qty} 散件")
+        summary = f"已完成批量出库：{result.movement_count} 项明细，共 {' + '.join(total_parts)}"
         return summary, result.model_dump()
 
     if action_type == "create_product":
+        unit_type = payload.get("stock_unit_type", "carton")
         created = product_service.create_product(
             db,
             ProductCreate(
@@ -1444,7 +1632,11 @@ def commit_action(
                 price=Decimal(payload["price"]) if payload.get("price") is not None else None,
                 remark=payload.get("remark"),
                 packagings=[
-                    ProductPackagingCreate(packing_qty=qty, carton_count=0)
+                    ProductPackagingCreate(
+                        stock_unit_type=unit_type,
+                        packing_qty=qty,
+                        carton_count=0,
+                    )
                     for qty in payload["packing_qtys"]
                 ],
             ),

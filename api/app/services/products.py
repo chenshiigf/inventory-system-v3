@@ -71,20 +71,38 @@ def build_product_filters(
     if product_status != "all":
         filters.append(Product.is_active.is_(product_status == "active"))
 
-    total_stock = (
+    total_carton_stock = (
         select(func.coalesce(func.sum(ProductPackaging.carton_count), 0))
-        .where(ProductPackaging.product_id == Product.id)
+        .where(
+            ProductPackaging.product_id == Product.id,
+            ProductPackaging.stock_unit_type == "carton",
+        )
+        .scalar_subquery()
+    )
+    total_loose_stock = (
+        select(func.coalesce(func.sum(ProductPackaging.carton_count), 0))
+        .where(
+            ProductPackaging.product_id == Product.id,
+            ProductPackaging.stock_unit_type == "loose",
+        )
         .scalar_subquery()
     )
     if stock_min is not None or stock_max is not None:
-        if stock_min is not None:
-            filters.append(total_stock >= stock_min)
-        if stock_max is not None:
-            filters.append(total_stock <= stock_max)
+        if stock_min == 0 and stock_max == 0:
+            filters.append((total_carton_stock == 0) & (total_loose_stock == 0))
+        elif stock_min == 1 and stock_max is None:
+            filters.append((total_carton_stock >= 1) | (total_loose_stock >= 1))
+        elif stock_min is None and stock_max == -1:
+            filters.append((total_carton_stock <= -1) | (total_loose_stock <= -1))
+        else:
+            if stock_min is not None:
+                filters.append(total_carton_stock >= stock_min)
+            if stock_max is not None:
+                filters.append(total_carton_stock <= stock_max)
     elif stock_status == "in_stock":
-        filters.append(total_stock > 0)
+        filters.append((total_carton_stock > 0) | (total_loose_stock > 0))
     elif stock_status == "zero":
-        filters.append(total_stock == 0)
+        filters.append((total_carton_stock == 0) & (total_loose_stock == 0))
 
     return filters
 
@@ -156,6 +174,7 @@ def create_product(db: Session, payload: ProductCreate) -> Product:
             created_at=created_at.astimezone(timezone.utc).replace(tzinfo=None),
             packagings=[
                 ProductPackaging(
+                    stock_unit_type=packaging.stock_unit_type,
                     packing_qty=packaging.packing_qty,
                     carton_count=0,
                     sort_order=sort_order,
@@ -309,7 +328,8 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
                 if getattr(product, name) != value
             }
             packagings = {row.id: row for row in product.packagings}
-            quantities = {row.id: row.packing_qty for row in product.packagings}
+            carton_packagings = [row for row in product.packagings if row.stock_unit_type == "carton"]
+            quantities = {row.id: row.packing_qty for row in carton_packagings}
             seen: set[int] = set()
             changed_packagings: list[tuple[ProductPackaging, int | None]] = []
 
@@ -326,9 +346,14 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
                         f"商品 {label} 的包装 ID {change.id} 或原装箱数已变更，请刷新商品列表后重试。",
                         status_code=409,
                     )
+                if row.stock_unit_type == "loose":
+                    raise DomainError(
+                        f"商品 {label} 的散件库存不支持设置装箱数。",
+                        status_code=422,
+                    )
                 if row.packing_qty == change.packing_qty:
                     continue
-                if change.packing_qty is None and len(packagings) > 1:
+                if change.packing_qty is None and len(carton_packagings) > 1:
                     raise DomainError(
                         f"商品 {label} 有多个包装，包装 ID {change.id} 的装箱数不能为空。",
                         status_code=422,
@@ -437,12 +462,20 @@ def _update_product_packagings(
     if removed_with_stock is not None:
         raise DomainError("包装规格当前库存不为 0，请先盘点调整为 0 后再删除", status_code=409)
 
+    for incoming in packagings:
+        if incoming.id is not None:
+            existing = existing_by_id[incoming.id]
+            if existing.stock_unit_type != incoming.stock_unit_type and existing.carton_count != 0:
+                raise DomainError("包装规格当前库存不为 0，不能切换箱装与散件方式。", status_code=409)
+
     for packaging in existing_by_id.values():
         if packaging.id not in incoming_ids:
             db.delete(packaging)
     for incoming in packagings:
         if incoming.id is not None:
             existing = existing_by_id[incoming.id]
+            if existing.stock_unit_type == "loose" and incoming.stock_unit_type == "carton":
+                existing.stock_unit_type = "carton"
             if existing.packing_qty != incoming.packing_qty:
                 existing.packing_qty = None
     db.flush()
@@ -451,11 +484,13 @@ def _update_product_packagings(
     for sort_order, incoming in enumerate(packagings):
         if incoming.id is not None:
             packaging = existing_by_id[incoming.id]
-            packaging.packing_qty = incoming.packing_qty
+            packaging.stock_unit_type = incoming.stock_unit_type
+            packaging.packing_qty = None if incoming.stock_unit_type == "loose" else incoming.packing_qty
             packaging.sort_order = sort_order
         else:
             packaging = ProductPackaging(
-                packing_qty=incoming.packing_qty,
+                stock_unit_type=incoming.stock_unit_type,
+                packing_qty=None if incoming.stock_unit_type == "loose" else incoming.packing_qty,
                 carton_count=0,
                 sort_order=sort_order,
             )

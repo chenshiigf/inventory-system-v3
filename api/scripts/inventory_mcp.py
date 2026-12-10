@@ -246,6 +246,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "product_id": {"type": "integer", "minimum": 1},
             "product_code": {"type": "string", "minLength": 1, "maxLength": 64},
             "product_packaging_id": {"type": "integer", "minimum": 1},
+            "stock_unit_type": {"type": "string", "enum": ["carton", "loose"]},
             "packing_qty": {"type": "integer", "minimum": 1},
             "quantity": {"type": "integer", "minimum": 1},
             "remark": {"type": "string", "maxLength": 2000},
@@ -264,6 +265,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "product_id": {"type": "integer", "minimum": 1},
             "product_code": {"type": "string", "minLength": 1, "maxLength": 64},
             "product_packaging_id": {"type": "integer", "minimum": 1},
+            "stock_unit_type": {"type": "string", "enum": ["carton", "loose"]},
             "packing_qty": {"type": "integer", "minimum": 1},
             "quantity": {"type": "integer", "minimum": 1},
             "remark": {"type": "string", "maxLength": 2000},
@@ -277,11 +279,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     ),
     _make_tool(
         "stock_adjust",
-        "单品盘点调整：将指定包装设为盘点后实际箱数（允许 0 或负数，停用商品也可调，必填调整原因）。默认 dry_run=true 预览。",
+        "单品盘点调整：将指定包装设为盘点后实际数量（整箱为箱数，散件为 pcs/set 个数；停用商品也可调，必填调整原因）。默认 dry_run=true 预览。",
         {
             "product_id": {"type": "integer", "minimum": 1},
             "product_code": {"type": "string", "minLength": 1, "maxLength": 64},
             "product_packaging_id": {"type": "integer", "minimum": 1},
+            "stock_unit_type": {"type": "string", "enum": ["carton", "loose"]},
             "packing_qty": {"type": "integer", "minimum": 1},
             "actual_carton_count": {"type": "integer"},
             "remark": {"type": "string", "minLength": 1, "maxLength": 2000},
@@ -307,6 +310,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "product_id": {"type": "integer", "minimum": 1},
                         "product_code": {"type": "string", "minLength": 1, "maxLength": 64},
                         "product_packaging_id": {"type": "integer", "minimum": 1},
+                        "stock_unit_type": {"type": "string", "enum": ["carton", "loose"]},
                         "packing_qty": {"type": "integer", "minimum": 1},
                         "quantity": {"type": "integer", "minimum": 1},
                         "expected_carton_count": {"type": "integer"},
@@ -326,15 +330,16 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     ),
     _make_tool(
         "create_product",
-        "新建商品档案（初始库存固定 0 箱；category_id 必须为二级子分类；可选传本地 image_file_path 上传主图）。默认 dry_run=true 预览。",
+        "新建商品档案（初始库存固定为 0；category_id 必须为二级子分类；支持整箱或散件 stock_unit_type='loose'；可选传本地 image_file_path 上传主图）。默认 dry_run=true 预览。",
         {
             "category_id": {"type": "integer", "minimum": 1},
             "warehouse_id": {"type": "integer", "minimum": 1},
+            "stock_unit_type": {"type": "string", "enum": ["carton", "loose"], "default": "carton"},
             "packing_qtys": {
                 "type": "array",
                 "minItems": 1,
                 "items": {"type": ["integer", "null"], "minimum": 1},
-                "description": "装箱数列表；仅单个散货包装时可传 [null]",
+                "description": "装箱数列表；仅单个整箱未定装箱数时可传 [null]；stock_unit_type='loose' 时可省略",
             },
             "original_product_code": {"type": "string", "maxLength": 100},
             "size": {"type": "string", "maxLength": 200, "default": ""},
@@ -344,7 +349,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "image_file_path": {"type": "string", "description": "可选，本地商品图片路径"},
             "dry_run": {"type": "boolean", "default": True},
         },
-        required=["category_id", "warehouse_id", "packing_qtys"],
+        required=["category_id", "warehouse_id"],
         read_only=False,
     ),
     _make_tool(
@@ -519,31 +524,66 @@ class InventoryMcpServer:
         return self.api.request_json("GET", f"/api/products/{exact[0]['id']}")
 
     @staticmethod
+    def _format_pkg_opt(pkg: dict[str, Any], unit: str | None) -> str:
+        if pkg.get("stock_unit_type") == "loose":
+            return f"散件(id={pkg['id']}, {pkg['carton_count']}{unit or 'pcs'})"
+        return f"{pkg.get('packing_qty') or '未填装箱数'}(id={pkg['id']}, {pkg['carton_count']}箱)"
+
+    @classmethod
     def _match_existing_packaging(
+        cls,
         product: dict[str, Any],
         *,
         product_packaging_id: int | None = None,
+        stock_unit_type: str | None = None,
         packing_qty: int | None = None,
         allow_missing: bool = False,
     ) -> dict[str, Any] | None:
         packagings: list[dict[str, Any]] = product.get("packagings") or []
+        unit = product.get("unit")
         if product_packaging_id is not None:
             pkg = next((p for p in packagings if p["id"] == product_packaging_id), None)
             if pkg is None:
                 raise McpToolError(f"包装 ID {product_packaging_id} 不属于商品 {product.get('product_code') or product['id']}。")
+            if stock_unit_type is not None and pkg.get("stock_unit_type", "carton") != stock_unit_type:
+                raise McpToolError(f"包装 ID {product_packaging_id} 的库存类型与 stock_unit_type={stock_unit_type} 不匹配。")
+            return pkg
+        if stock_unit_type == "loose":
+            if packing_qty is not None:
+                raise McpToolError("散件库存操作不能同时传入 packing_qty。")
+            pkg = next((p for p in packagings if p.get("stock_unit_type") == "loose"), None)
+            if pkg is None and not allow_missing:
+                opts = ", ".join(cls._format_pkg_opt(p, unit) for p in packagings)
+                raise McpToolError(f"商品 {product.get('product_code')} 尚未建立散件库存。可选：{opts}")
             return pkg
         if packing_qty is not None:
-            pkg = next((p for p in packagings if p.get("packing_qty") == packing_qty), None)
+            pkg = next(
+                (
+                    p
+                    for p in packagings
+                    if p.get("stock_unit_type", "carton") == "carton"
+                    and p.get("packing_qty") == packing_qty
+                ),
+                None,
+            )
             if pkg is None and not allow_missing:
-                opts = ", ".join(f"{p.get('packing_qty') or '散货'}(id={p['id']}, {p['carton_count']}箱)" for p in packagings)
+                opts = ", ".join(cls._format_pkg_opt(p, unit) for p in packagings)
                 raise McpToolError(f"商品 {product.get('product_code')} 不存在装箱数为 {packing_qty} 的包装。可选：{opts}")
             return pkg
+        if stock_unit_type == "carton":
+            carton_pkgs = [p for p in packagings if p.get("stock_unit_type", "carton") == "carton"]
+            if len(carton_pkgs) == 1:
+                return carton_pkgs[0]
+            if allow_missing:
+                raise McpToolError("多包装整箱入库请明确指定 product_packaging_id 或 packing_qty。")
+            opts = ", ".join(cls._format_pkg_opt(p, unit) for p in packagings)
+            raise McpToolError(f"商品 {product.get('product_code')} 请指定 product_packaging_id 或 packing_qty。可选：{opts}")
         if len(packagings) == 1:
             return packagings[0]
         if allow_missing:
-            raise McpToolError("多包装商品入库请明确指定 product_packaging_id 或 packing_qty。")
-        opts = ", ".join(f"{p.get('packing_qty') or '散货'}(id={p['id']}, {p['carton_count']}箱)" for p in packagings)
-        raise McpToolError(f"商品 {product.get('product_code')} 有多个包装，请指定 product_packaging_id 或 packing_qty。可选：{opts}")
+            raise McpToolError("多规格商品入库请明确指定 product_packaging_id、packing_qty 或 stock_unit_type='loose'。")
+        opts = ", ".join(cls._format_pkg_opt(p, unit) for p in packagings)
+        raise McpToolError(f"商品 {product.get('product_code')} 有多个规格，请指定 product_packaging_id、packing_qty 或 stock_unit_type。可选：{opts}")
 
     def _validate_warehouse_and_leaf_category(
         self,
@@ -702,9 +742,16 @@ class InventoryMcpServer:
         pkg = self._match_existing_packaging(
             product,
             product_packaging_id=args.get("product_packaging_id"),
+            stock_unit_type=args.get("stock_unit_type"),
             packing_qty=args.get("packing_qty"),
             allow_missing=(name == "stock_in"),
         )
+        unit_type = (
+            pkg.get("stock_unit_type", "carton")
+            if pkg is not None
+            else (args.get("stock_unit_type") or "carton")
+        )
+        unit_label = (product.get("unit") or "pcs") if unit_type == "loose" else "箱"
         before = pkg["carton_count"] if pkg is not None else 0
         expected = args.get("expected_carton_count")
         if expected is None and pkg is not None:
@@ -721,9 +768,15 @@ class InventoryMcpServer:
             }
             if pkg is not None:
                 body["product_packaging_id"] = pkg["id"]
+            elif unit_type == "loose":
+                body["stock_unit_type"] = "loose"
             else:
                 body["packing_qty"] = int(args["packing_qty"])
-            warnings = ["将自动为该商品创建新的装箱数规格。"] if pkg is None else []
+            warnings = (
+                ["将自动为该商品建立散件库存规格。"]
+                if pkg is None and unit_type == "loose"
+                else (["将自动为该商品创建新的装箱数规格。"] if pkg is None else [])
+            )
         elif name == "stock_out":
             assert pkg is not None
             qty = int(args["quantity"])
@@ -735,12 +788,12 @@ class InventoryMcpServer:
                 "remark": args.get("remark"),
                 "expected_carton_count": expected,
             }
-            warnings = ["出库后库存将为负数（超发）。"] if after < 0 else []
+            warnings = [f"出库后库存将为负数（{after} {unit_label}）。"] if after < 0 else []
         else:
             assert pkg is not None
             after = int(args["actual_carton_count"])
             if dry_run and before == after:
-                raise McpToolError(f"盘点实际箱数与当前账面库存（{before} 箱）一致，无需调整。")
+                raise McpToolError(f"盘点实际数量与当前账面库存（{before} {unit_label}）一致，无需调整。")
             endpoint = f"/api/products/{product['id']}/stock/adjust"
             body = {
                 "product_packaging_id": pkg["id"],
@@ -748,7 +801,7 @@ class InventoryMcpServer:
                 "remark": args["remark"],
                 "expected_carton_count": expected,
             }
-            warnings = ["调整后库存将为负数。"] if after < 0 else []
+            warnings = [f"调整后库存将为负数（{after} {unit_label}）。"] if after < 0 else []
 
         if dry_run:
             return self._json_result(
@@ -759,6 +812,8 @@ class InventoryMcpServer:
                     "product_code": product.get("product_code"),
                     "warehouse_name": product.get("warehouse_name"),
                     "product_packaging_id": pkg["id"] if pkg else None,
+                    "stock_unit_type": unit_type,
+                    "unit_label": unit_label,
                     "packing_qty": pkg.get("packing_qty") if pkg else args.get("packing_qty"),
                     "before_carton_count": before,
                     "after_carton_count": after,
@@ -801,6 +856,8 @@ class InventoryMcpServer:
         commit_items: list[dict[str, Any]] = []
         preview_lines: list[dict[str, Any]] = []
         warnings: list[str] = []
+        total_cartons = 0
+        total_loose_qty = 0
         for entry, prod in line_inputs:
             live = live_by_id[prod["id"]]
             if not live["is_active"]:
@@ -808,17 +865,24 @@ class InventoryMcpServer:
             pkg = self._match_existing_packaging(
                 live,
                 product_packaging_id=entry.get("product_packaging_id"),
+                stock_unit_type=entry.get("stock_unit_type"),
                 packing_qty=entry.get("packing_qty"),
             )
             assert pkg is not None
             qty = int(entry["quantity"])
+            unit_type = pkg.get("stock_unit_type", "carton")
+            unit_label = (live.get("unit") or "pcs") if unit_type == "loose" else "箱"
             before = pkg["carton_count"]
             after = before - qty
+            if unit_type == "loose":
+                total_loose_qty += qty
+            else:
+                total_cartons += qty
             expected = entry.get("expected_carton_count")
             if expected is None:
                 expected = before
             if after < 0:
-                warnings.append(f"{live.get('product_code') or live['product_id']} 出库后库存为 {after} 箱。")
+                warnings.append(f"{live.get('product_code') or live['product_id']} 出库后库存为 {after} {unit_label}。")
             commit_items.append(
                 {
                     "product_id": live["product_id"],
@@ -832,6 +896,8 @@ class InventoryMcpServer:
                     "product_id": live["product_id"],
                     "product_code": live.get("product_code"),
                     "product_packaging_id": pkg["id"],
+                    "stock_unit_type": unit_type,
+                    "unit_label": unit_label,
                     "packing_qty": pkg.get("packing_qty"),
                     "before_carton_count": before,
                     "quantity": qty,
@@ -844,7 +910,8 @@ class InventoryMcpServer:
                 {
                     "dry_run": True,
                     "line_count": len(preview_lines),
-                    "total_cartons": sum(item["quantity"] for item in commit_items),
+                    "total_cartons": total_cartons,
+                    "total_loose_qty": total_loose_qty,
                     "lines": preview_lines,
                     "commit_items": commit_items,
                     "remark": args.get("remark"),
@@ -879,7 +946,19 @@ class InventoryMcpServer:
         wh_name, cat_name = self._validate_warehouse_and_leaf_category(
             warehouse_id=wh_id, category_id=cat_id
         )
-        packing_qtys = list(args["packing_qtys"])
+        stock_unit_type = args.get("stock_unit_type") or "carton"
+        if stock_unit_type not in {"carton", "loose"}:
+            raise McpToolError("stock_unit_type 仅支持 'carton' 或 'loose'。")
+        if stock_unit_type == "loose":
+            raw_qtys = args.get("packing_qtys")
+            if raw_qtys not in (None, [], [None]):
+                raise McpToolError("stock_unit_type='loose' 时不能填写装箱数 packing_qtys。")
+            packing_qtys: list[int | None] = [None]
+        else:
+            raw_qtys = args.get("packing_qtys")
+            if not raw_qtys:
+                raise McpToolError("整箱建档请提供 packing_qtys（单包装未定可传 [null]）。")
+            packing_qtys = list(raw_qtys)
         image_file = args.get("image_file_path")
         if image_file:
             img_path_obj, _ = self.api.validate_local_image(str(image_file))
@@ -894,7 +973,10 @@ class InventoryMcpServer:
             "unit": args.get("unit"),
             "price": str(args["price"]) if args.get("price") is not None else None,
             "remark": args.get("remark"),
-            "packagings": [{"packing_qty": q, "carton_count": 0} for q in packing_qtys],
+            "packagings": [
+                {"stock_unit_type": stock_unit_type, "packing_qty": q, "carton_count": 0}
+                for q in packing_qtys
+            ],
         }
         if dry_run:
             return self._json_result(
@@ -957,6 +1039,8 @@ class InventoryMcpServer:
                         live_pkg = live_pkgs[idx] if idx < len(live_pkgs) and len(live_pkgs) == len(entry["packagings"]) else None
                     if live_pkg is None:
                         raise McpToolError(f"商品 {prod.get('product_code')} 无法匹配要修改的包装行，请传入包装 id。")
+                    if live_pkg.get("stock_unit_type") == "loose":
+                        raise McpToolError(f"商品 {prod.get('product_code')} 的散件规格（id={live_pkg['id']}）不支持修改装箱数。")
                     prev_qty = (
                         pkg_in["previous_packing_qty"]
                         if "previous_packing_qty" in pkg_in
@@ -1027,9 +1111,23 @@ class InventoryMcpServer:
         warnings: list[str] = []
         if action == "deactivate":
             for prod in preview["products"]:
-                total_stock = sum(p["carton_count"] for p in prod["packagings"])
-                if total_stock != 0:
-                    warnings.append(f"{prod.get('product_code') or prod['product_id']} 当前仍有 {total_stock} 箱库存。")
+                total_cartons = sum(
+                    p["carton_count"]
+                    for p in prod["packagings"]
+                    if p.get("stock_unit_type", "carton") == "carton"
+                )
+                total_loose = sum(
+                    p["carton_count"]
+                    for p in prod["packagings"]
+                    if p.get("stock_unit_type") == "loose"
+                )
+                if total_cartons != 0 or total_loose != 0:
+                    parts = []
+                    if total_cartons != 0:
+                        parts.append(f"{total_cartons} 箱")
+                    if total_loose != 0:
+                        parts.append(f"{total_loose} {prod.get('unit') or 'pcs'} 散件")
+                    warnings.append(f"{prod.get('product_code') or prod['product_id']} 当前仍有 {' + '.join(parts)} 库存。")
 
         if dry_run:
             return self._json_result(
@@ -1043,7 +1141,16 @@ class InventoryMcpServer:
                             "product_id": p["product_id"],
                             "product_code": p["product_code"],
                             "is_active": p["is_active"],
-                            "total_cartons": sum(pk["carton_count"] for pk in p["packagings"]),
+                            "total_cartons": sum(
+                                pk["carton_count"]
+                                for pk in p["packagings"]
+                                if pk.get("stock_unit_type", "carton") == "carton"
+                            ),
+                            "loose_qty": sum(
+                                pk["carton_count"]
+                                for pk in p["packagings"]
+                                if pk.get("stock_unit_type") == "loose"
+                            ),
                         }
                         for p in preview["products"]
                     ],

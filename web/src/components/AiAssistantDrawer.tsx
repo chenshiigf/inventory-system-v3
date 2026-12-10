@@ -21,7 +21,7 @@ import {
   type AiToolTrace,
 } from "@/api/ai";
 import ProductImageThumb from "@/components/ProductImageThumb";
-import { formatPackagingLabel, formatPrice } from "@/lib/formatters";
+import { formatPackagingLabel, formatPrice, formatStockCount } from "@/lib/formatters";
 
 const STORAGE_KEY = "inventory_v3_ai_chat_v1";
 const MAX_HISTORY_MESSAGES = 30;
@@ -435,8 +435,18 @@ export default function AiAssistantDrawer({
                       </div>
                       <div className="ai-product-card-pkgs">
                         {prod.packagings.map((pkg, idx) => (
-                          <Tag key={idx} bordered={false} style={{ marginInlineEnd: 0 }}>
-                            {formatPackagingLabel(pkg.packing_qty, prod.unit)} · {pkg.carton_count} 箱
+                          <Tag
+                            key={idx}
+                            bordered={false}
+                            color={pkg.stock_unit_type === "loose" ? "cyan" : undefined}
+                            style={{ marginInlineEnd: 0 }}
+                          >
+                            {formatPackagingLabel(
+                              pkg.packing_qty,
+                              prod.unit,
+                              pkg.stock_unit_type ?? "carton",
+                            )}{" "}
+                            · {formatStockCount(pkg.carton_count, pkg.stock_unit_type, prod.unit)}
                           </Tag>
                         ))}
                       </div>

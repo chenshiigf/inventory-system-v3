@@ -1,7 +1,7 @@
 import { Alert, Input, InputNumber, Modal, Select } from "antd";
 import { useEffect, useState } from "react";
 import * as api from "@/api/inventory";
-import { formatPackagingLabel } from "@/lib/formatters";
+import { formatPackagingLabel, formatStockCount, formatStockUnit } from "@/lib/formatters";
 import type { InventoryMovement, Product } from "@/types/inventory";
 
 interface StockAdjustModalProps {
@@ -46,11 +46,11 @@ export default function StockAdjustModal({
       return;
     }
     if (actualCartons === null || !Number.isSafeInteger(actualCartons)) {
-      setError("实际箱数须为整数。");
+      setError("实际盘点数量须为整数。");
       return;
     }
     if (actualCartons === selected.carton_count) {
-      setError("实际盘点箱数与当前库存相同，无需调整。");
+      setError("实际盘点数量与当前库存相同，无需调整。");
       return;
     }
     const trimmedRemark = remark.trim();
@@ -95,7 +95,7 @@ export default function StockAdjustModal({
             value={packagingId}
             options={product.packagings.map((p) => ({
               value: p.id,
-              label: `${formatPackagingLabel(p.packing_qty, product.unit)}（账面 ${p.carton_count} 箱）`,
+              label: `${formatPackagingLabel(p.packing_qty, product.unit, p.stock_unit_type ?? "carton")}（账面 ${formatStockCount(p.carton_count, p.stock_unit_type, product.unit)}）`,
             }))}
             onChange={(val) => {
               setPackagingId(val);
@@ -109,7 +109,10 @@ export default function StockAdjustModal({
 
         <label>
           <div style={{ marginBottom: 4, fontWeight: 500 }}>
-            盘点后实际箱数 *（当前账面：{selected?.carton_count ?? 0} 箱）
+            {selected?.stock_unit_type === "loose"
+              ? `盘点后实际数量（${formatStockUnit("loose", product.unit)}）*`
+              : "盘点后实际箱数 *"}
+            （当前账面：{formatStockCount(selected?.carton_count ?? 0, selected?.stock_unit_type, product.unit)}）
           </div>
           <InputNumber
             style={{ width: "100%" }}

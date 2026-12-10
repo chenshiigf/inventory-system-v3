@@ -78,7 +78,12 @@ export function evaluateInventoryConflict(
 
   const docPacking = prefillQty.packing_qty;
   const cartons = prefillQty.cartons;
+  const looseQty = prefillQty.loose_qty ?? null;
   const packagings = product.packagings;
+  const cartonPackagings = packagings.filter(
+    (pk) => (pk.stock_unit_type ?? "carton") === "carton",
+  );
+  const loosePackaging = packagings.find((pk) => pk.stock_unit_type === "loose") ?? null;
 
   let matchedPackaging: OutboundCandidatePackaging | null = null;
   let effectiveCartons: number | null = null;
@@ -86,17 +91,20 @@ export function evaluateInventoryConflict(
   let packingMultiplier: PackingMultiplierInfo | null = null;
   let packingConflict: PackingConflictInfo | null = null;
 
-  if (packagings.length === 1 && packagings[0].packing_qty === null) {
-    matchedPackaging = packagings[0];
+  if (looseQty !== null && looseQty > 0 && loosePackaging) {
+    matchedPackaging = loosePackaging;
+    effectiveCartons = looseQty;
+  } else if (cartonPackagings.length === 1 && cartonPackagings[0].packing_qty === null) {
+    matchedPackaging = cartonPackagings[0];
     unsetSystemPacking = true;
     effectiveCartons = null;
   } else if (docPacking !== null) {
-    const exact = packagings.find((pk) => pk.packing_qty === docPacking);
+    const exact = cartonPackagings.find((pk) => pk.packing_qty === docPacking);
     if (exact) {
       matchedPackaging = exact;
       effectiveCartons = cartons;
     } else {
-      const multiples = packagings.filter(
+      const multiples = cartonPackagings.filter(
         (pk) =>
           pk.packing_qty !== null &&
           pk.packing_qty > 0 &&
@@ -121,15 +129,18 @@ export function evaluateInventoryConflict(
       } else {
         packingConflict = {
           docPackingQty: docPacking,
-          systemPackingQtys: packagings
+          systemPackingQtys: cartonPackagings
             .map((pk) => pk.packing_qty)
             .filter((qty): qty is number => qty !== null),
         };
       }
     }
-  } else if (packagings.length === 1) {
-    matchedPackaging = packagings[0];
+  } else if (cartonPackagings.length === 1) {
+    matchedPackaging = cartonPackagings[0];
     effectiveCartons = cartons;
+  } else if (cartonPackagings.length === 0 && loosePackaging) {
+    matchedPackaging = loosePackaging;
+    effectiveCartons = null;
   }
 
   const clearance: ClearanceInfo | null = prefillQty.is_clearance

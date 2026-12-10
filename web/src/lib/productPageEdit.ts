@@ -74,8 +74,11 @@ export function prepareProductPageEdit(
       }
     }
 
+    const cartonPackagings = product.packagings.filter(
+      (pkg) => (pkg.stock_unit_type ?? "carton") === "carton",
+    );
     const finalQuantities: Array<number | null> = [];
-    for (const [index, packaging] of product.packagings.entries()) {
+    for (const [index, packaging] of cartonPackagings.entries()) {
       const raw = draft.packingQuantities?.[packaging.id];
       if (raw === undefined) {
         finalQuantities.push(packaging.packing_qty);
@@ -90,7 +93,7 @@ export function prepareProductPageEdit(
           error: `${label}第 ${index + 1} 个包装的装箱数须为正整数。`,
         };
       }
-      if (nextQty === null && product.packagings.length > 1) {
+      if (nextQty === null && cartonPackagings.length > 1) {
         return {
           items,
           stockedPacking,

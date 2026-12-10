@@ -48,7 +48,7 @@ import {
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import BatchStockOutModal, { type BatchPackagingHint } from "@/components/products/BatchStockOutModal";
-import { formatPackagingLabel } from "@/lib/formatters";
+import { formatPackagingLabel, formatStockCount, formatStockUnit } from "@/lib/formatters";
 import { evaluateInventoryConflict } from "@/lib/visualOutboundMatch";
 import type { BatchStockOutCommitResult, Product } from "@/types/inventory";
 
@@ -124,7 +124,7 @@ function CatalogLookupSelect({
         .filter((prod) => Boolean(prod.product_code))
         .map((prod) => ({
           value: prod.product_code as string,
-          label: `${prod.product_code}${prod.original_product_code ? ` (原:${prod.original_product_code})` : ""} · ${prod.size || "无尺寸"} · ${prod.total_carton_count}箱${prod.is_active ? "" : " [已停用]"}`,
+          label: `${prod.product_code}${prod.original_product_code ? ` (原:${prod.original_product_code})` : ""} · ${prod.size || "无尺寸"} · ${prod.total_carton_count}箱${prod.loose_qty ? `+${prod.loose_qty}散` : ""}${prod.is_active ? "" : " [已停用]"}`,
         }))}
     />
   );
@@ -352,8 +352,13 @@ function CandidateGroupCard({
                 </div>
                 <div className="visual-candidate-pkgs">
                   {prod.packagings.map((pkg) => (
-                    <Tag key={pkg.id} bordered={false}>
-                      {formatPackagingLabel(pkg.packing_qty, prod.unit)} · {pkg.carton_count}箱
+                    <Tag key={pkg.id} bordered={false} color={pkg.stock_unit_type === "loose" ? "cyan" : undefined}>
+                      {formatPackagingLabel(
+                        pkg.packing_qty,
+                        prod.unit,
+                        pkg.stock_unit_type ?? "carton",
+                      )}{" "}
+                      · {formatStockCount(pkg.carton_count, pkg.stock_unit_type, prod.unit)}
                     </Tag>
                   ))}
                 </div>
@@ -604,16 +609,22 @@ function OutboundItemCard({
                   </span>
                   <span className="code-secondary">
                     {conflict.effectiveCartons !== null
-                      ? `将带入 ${conflict.effectiveCartons} 箱${
+                      ? `将带入 ${formatStockCount(
+                          conflict.effectiveCartons,
+                          conflict.matchedPackaging?.stock_unit_type,
+                          item.selected_product.unit,
+                        )}${
                           conflict.matchedPackaging?.packing_qty
                             ? `（${conflict.matchedPackaging.packing_qty}/箱）`
                             : ""
                         }`
-                      : item.prefill_qty.cartons
-                        ? `单据 ${item.prefill_qty.cartons} 箱${
-                            item.prefill_qty.packing_qty ? `（${item.prefill_qty.packing_qty}/箱）` : ""
-                          }`
-                        : "未解析出箱数，请在批量出库表手填"}
+                      : item.prefill_qty.loose_qty
+                        ? `单据散件 ${item.prefill_qty.loose_qty}${item.selected_product.unit || "pcs"}（未匹配散件库存，请手动核填）`
+                        : item.prefill_qty.cartons
+                          ? `单据 ${item.prefill_qty.cartons} 箱${
+                              item.prefill_qty.packing_qty ? `（${item.prefill_qty.packing_qty}/箱）` : ""
+                            }`
+                          : "未解析出数量，请在批量出库表手填"}
                   </span>
                 </div>
                 {hasAlert && (
@@ -653,12 +664,18 @@ function OutboundItemCard({
                           : ""}
                       </Tag>
                     )}
-                    {conflict.stockShortage && (
-                      <Tag color="orange" icon={<WarningOutlined />}>
-                        库存不足：当前 {conflict.stockShortage.currentCartons} 箱，出库后{" "}
-                        {conflict.stockShortage.afterCartons} 箱
-                      </Tag>
-                    )}
+                    {conflict.stockShortage && (() => {
+                      const shortUnit = formatStockUnit(
+                        conflict.matchedPackaging?.stock_unit_type,
+                        item.selected_product?.unit,
+                      );
+                      return (
+                        <Tag color="orange" icon={<WarningOutlined />}>
+                          库存不足：当前 {conflict.stockShortage.currentCartons} {shortUnit}，出库后{" "}
+                          {conflict.stockShortage.afterCartons} {shortUnit}
+                        </Tag>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -997,7 +1014,14 @@ export default function VisualOutboundPage() {
   const committedMessage =
     committedBanner ??
     (task?.commit_record
-      ? `批量出库已入账：${task.commit_record.movement_count} 项明细，共 ${task.commit_record.total_cartons} 箱。`
+      ? `批量出库已入账：${task.commit_record.movement_count} 项明细，共 ${[
+          task.commit_record.total_cartons > 0 ? `${task.commit_record.total_cartons} 箱` : "",
+          (task.commit_record.total_loose_qty ?? 0) > 0
+            ? `${task.commit_record.total_loose_qty} 散件`
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" + ")}。`
       : null);
 
   function handleOpenBatchStockOut() {
@@ -1138,7 +1162,10 @@ export default function VisualOutboundPage() {
 
   async function handleBatchSuccess(result: BatchStockOutCommitResult) {
     setBatchModalOpen(false);
-    const summary = `批量出库已入账：${result.movement_count} 项明细，共出库 ${result.total_cartons} 箱。`;
+    const parts: string[] = [];
+    if (result.total_cartons > 0) parts.push(`${result.total_cartons} 箱`);
+    if (result.total_loose_qty > 0) parts.push(`${result.total_loose_qty} 散件`);
+    const summary = `批量出库已入账：${result.movement_count} 项明细，共出库 ${parts.join(" + ")}。`;
     setCommittedBanner(summary);
     message.success(summary);
     if (task) {

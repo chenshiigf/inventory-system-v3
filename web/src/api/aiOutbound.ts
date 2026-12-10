@@ -1,4 +1,4 @@
-import type { ProductUnit } from "@/types/inventory";
+import type { ProductUnit, StockUnitType } from "@/types/inventory";
 import { requestJson } from "./client";
 
 export interface VectorIndexStatus {
@@ -27,6 +27,7 @@ export interface VectorSyncStartResult {
 
 export interface OutboundCandidatePackaging {
   id: number;
+  stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
   sort_order: number;
@@ -74,6 +75,7 @@ export interface OutboundQuantityComparison {
 export interface OutboundPrefillQty {
   cartons: number | null;
   packing_qty: number | null;
+  loose_qty?: number | null;
   source: "delivery" | "field" | null;
   is_clearance?: boolean;
   is_split_carton?: boolean;
@@ -114,6 +116,7 @@ export interface OutboundTaskCommitRecord {
   committed_at: string;
   movement_count: number;
   total_cartons: number;
+  total_loose_qty?: number;
 }
 
 export interface OutboundTaskSession {

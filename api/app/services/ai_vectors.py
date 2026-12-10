@@ -268,6 +268,7 @@ def serialize_candidate_product(product: Product, category_paths: dict[int, str]
         "packagings": [
             {
                 "id": pkg.id,
+                "stock_unit_type": pkg.stock_unit_type,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
                 "sort_order": pkg.sort_order,

@@ -107,7 +107,20 @@ def build_domestic_quote_workbook(
     date_cell.alignment = Alignment(horizontal="right", vertical="center")
     worksheet.row_dimensions[2].height = 23
 
-    headers = ["序号", "图片", "商品编号", "尺寸", "装箱数", "单位", "单价（RMB）", "当前库存（箱）", "备注"]
+    rows = list(_quote_rows(products, image_root))
+    has_loose = any(unit_type == "loose" for _, unit_type, _, _, _ in rows)
+
+    headers = [
+        "序号",
+        "图片",
+        "商品编号",
+        "尺寸",
+        "装箱数",
+        "单位",
+        "单价（RMB）",
+        "当前库存" if has_loose else "当前库存（箱）",
+        "备注",
+    ]
     _write_headers(worksheet, 4, headers)
 
     widths = [7, _IMAGE_COLUMN_WIDTH, 16, 20, 18, 10, 16, 18, 32]
@@ -115,8 +128,8 @@ def build_domestic_quote_workbook(
         worksheet.column_dimensions[column].width = width
 
     row_number = 4
-    for row_number, (product, packing_qty, stock, image_bytes) in enumerate(
-        _quote_rows(products, image_root), start=5
+    for row_number, (product, stock_unit_type, packing_qty, stock, image_bytes) in enumerate(
+        rows, start=5
     ):
         code, size, unit = _product_text(product)
         remark = (
@@ -124,7 +137,25 @@ def build_domestic_quote_workbook(
             if product.remark and product.remark.strip()
             else None
         )
-        values = (row_number - 4, None, code, size, packing_qty, unit, product.price, stock, remark)
+        if has_loose:
+            display_packing: int | str | None = "散件" if stock_unit_type == "loose" else packing_qty
+            display_stock: int | str = (
+                f"{stock} {unit or 'pcs'}" if stock_unit_type == "loose" else f"{stock} 箱"
+            )
+        else:
+            display_packing = packing_qty
+            display_stock = stock
+        values = (
+            row_number - 4,
+            None,
+            code,
+            size,
+            display_packing,
+            unit,
+            product.price,
+            display_stock,
+            remark,
+        )
         _write_row(worksheet, row_number, values, image_bytes, price_column=7)
 
     if row_number > 4:
@@ -155,6 +186,14 @@ def build_overseas_quote_workbook(
     worksheet.protection.objects = True
     worksheet.protection.autoFilter = False
 
+    rows = list(_quote_rows(products, image_root))
+    has_loose = any(unit_type == "loose" for _, unit_type, _, _, _ in rows)
+
+    instruction_text = (
+        "Enter whole cartons (or loose qty for Loose rows) and remarks in the blue cells. Red order cells exceed stock or need correction."
+        if has_loose
+        else "Enter whole cartons (0 or more) and remarks in the blue cells. Red order cells exceed stock or need correction."
+    )
     metadata = [
         ("A1:L1", overseas_title),
         ("A2:G2", f"Customer: {sanitize_excel_text(customer_name) or ''}"),
@@ -162,7 +201,7 @@ def build_overseas_quote_workbook(
         ("A3:G3", "Stock is a snapshot and subject to final confirmation."),
         ("H3:I3", f"Currency: {currency}"),
         ("J3:L3", f"Valid Until: {valid_until.isoformat()}"),
-        ("A4:L4", "Enter whole cartons (0 or more) and remarks in the blue cells. Red order cells exceed stock or need correction."),
+        ("A4:L4", instruction_text),
     ]
     for cell_range, value in metadata:
         worksheet.merge_cells(cell_range)
@@ -173,8 +212,18 @@ def build_overseas_quote_workbook(
         worksheet.row_dimensions[cell.row].height = 30 if value == overseas_title else 23
 
     headers = [
-        "No.", "Photo", "Item No.", "Size", "Packing Qty", "Unit", f"Unit Price ({currency})",
-        "Stock (Ctns)", "Order (Ctns)", "Total Qty", "Amount", "Remarks",
+        "No.",
+        "Photo",
+        "Item No.",
+        "Size",
+        "Packing Qty",
+        "Unit",
+        f"Unit Price ({currency})",
+        "Stock" if has_loose else "Stock (Ctns)",
+        "Order" if has_loose else "Order (Ctns)",
+        "Total Qty",
+        "Amount",
+        "Remarks",
     ]
     _write_headers(worksheet, 5, headers)
     widths = [9, _IMAGE_COLUMN_WIDTH, 16, 20, 20, 10, 26, 21, 21, 22, 20, 32]
@@ -182,16 +231,18 @@ def build_overseas_quote_workbook(
         worksheet.column_dimensions[column].width = width
 
     last_row = 5
-    for last_row, (product, packing_qty, stock, image_bytes) in enumerate(
-        _quote_rows(products, image_root), start=6
+    for last_row, (product, stock_unit_type, packing_qty, stock, image_bytes) in enumerate(
+        rows, start=6
     ):
         code, size, unit = _product_text(product)
         price = product.price
         if exchange_rate is not None and price is not None:
             price = (price / exchange_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        values = (last_row - 5, None, code, size, packing_qty, unit, price, stock, None, None, None, None)
+        is_loose = stock_unit_type == "loose"
+        display_packing: int | str | None = "Loose" if is_loose else packing_qty
+        values = (last_row - 5, None, code, size, display_packing, unit, price, stock, None, None, None, None)
         _write_row(worksheet, last_row, values, image_bytes, price_column=7)
-        _write_order_cells(worksheet, last_row)
+        _write_order_cells(worksheet, last_row, is_loose=is_loose)
 
     first_row = 6
     if last_row >= first_row:
@@ -207,39 +258,47 @@ def build_overseas_quote_workbook(
             order_range,
             FormulaRule(formula=['IFERROR(OR(AND(ISNUMBER(I6),I6>H6),J6="Check order"),TRUE)'], fill=_WARNING_FILL),
         )
-        _write_order_totals(worksheet, first_row, last_row)
+        _write_order_totals(worksheet, first_row, last_row, has_loose=has_loose)
 
     return _save_workbook(workbook)
 
 
-def _write_order_cells(worksheet, row: int) -> None:
+def _write_order_cells(worksheet, row: int, *, is_loose: bool = False) -> None:
     order, packing, price, quantity = f"I{row}", f"E{row}", f"G{row}", f"J{row}"
     for column in ("I", "L"):
         cell = worksheet[f"{column}{row}"]
         cell.fill = _INPUT_FILL
         cell.protection = Protection(locked=False)
-    for address in (packing, price):
-        if worksheet[address].value is None:
-            worksheet[address].fill = _PENDING_FILL
+    if not is_loose and worksheet[packing].value is None:
+        worksheet[packing].fill = _PENDING_FILL
+    if worksheet[price].value is None:
+        worksheet[price].fill = _PENDING_FILL
 
     invalid = f'IFERROR(AND({order}<>"",IF(ISNUMBER({order}),OR({order}<0,{order}<>INT({order})),TRUE)),TRUE)'
-    worksheet[quantity] = (
-        f'=IF({invalid},"Check order",IF({packing}="","Confirm packing",IF({order}="","",{order}*{packing})))'
-    )
+    if is_loose:
+        worksheet[quantity] = f'=IF({invalid},"Check order",IF({order}="","",{order}))'
+    else:
+        worksheet[quantity] = (
+            f'=IF({invalid},"Check order",IF({packing}="","Confirm packing",IF({order}="","",{order}*{packing})))'
+        )
     amount = worksheet[f"K{row}"]
     amount.value = f'=IF({price}="","Price pending",IF(ISNUMBER({quantity}),ROUND({quantity}*{price},2),""))'
     amount.number_format = "0.00"
 
 
-def _write_order_totals(worksheet, first_row: int, last_row: int) -> None:
+def _write_order_totals(worksheet, first_row: int, last_row: int, *, has_loose: bool = False) -> None:
     unit, order, qty, amount = (f"{column}{first_row}:{column}{last_row}" for column in "FIJK")
+    packing_range = f"E{first_row}:E{last_row}"
     invalid = f'COUNTIF({qty},"Check order")>0'
     missing_qty = f'COUNTIFS({order},">0",{qty},"Confirm packing")>0'
     missing_price = f'COUNTIFS({order},">0",{amount},"Price pending")>0'
     unknown_unit = f'COUNTIFS({order},">0",{unit},"")>0'
     mixed_units = f'AND(COUNTIFS({order},">0",{unit},"pcs")>0,COUNTIFS({order},">0",{unit},"set")>0)'
+    cartons_sum_expr = (
+        f'SUMIF({packing_range},"<>Loose",{order})' if has_loose else f"SUM({order})"
+    )
     totals = [
-        ("Total Order Cartons", f'=IF({invalid},"Check orders",SUM({order}))', "0"),
+        ("Total Order Cartons", f'=IF({invalid},"Check orders",{cartons_sum_expr})', "0"),
         (
             "Total Quantity",
             (
@@ -271,9 +330,9 @@ def _quote_rows(products: Sequence[Product], image_root: Path):
         image_bytes = _load_product_image(product, image_root)
         if product.packagings:
             for packing in sorted(product.packagings, key=lambda item: (item.sort_order, item.id)):
-                yield product, packing.packing_qty, packing.carton_count, image_bytes
+                yield product, packing.stock_unit_type, packing.packing_qty, packing.carton_count, image_bytes
         else:
-            yield product, None, product.total_carton_count, image_bytes
+            yield product, "carton", None, product.total_carton_count, image_bytes
 
 
 def _product_text(product: Product) -> tuple[str | None, str | None, str | None]:

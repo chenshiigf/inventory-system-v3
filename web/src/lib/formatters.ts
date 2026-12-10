@@ -1,4 +1,9 @@
-import type { InventoryMovement, MovementType, ProductUnit } from "../types/inventory.ts";
+import type {
+  InventoryMovement,
+  MovementType,
+  ProductUnit,
+  StockUnitType,
+} from "../types/inventory.ts";
 
 const BEIJING_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai",
@@ -56,10 +61,32 @@ export function formatPrice(price: string | number | null | undefined): string {
   return `¥${num.toFixed(2)}`;
 }
 
+export function formatStockUnit(
+  stockUnitType: StockUnitType | undefined | null,
+  unit: ProductUnit | string | null | undefined,
+): string {
+  if (stockUnitType === "loose") {
+    return unit || "pcs";
+  }
+  return "箱";
+}
+
+export function formatStockCount(
+  count: number,
+  stockUnitType: StockUnitType | undefined | null,
+  unit: ProductUnit | string | null | undefined,
+): string {
+  return `${count} ${formatStockUnit(stockUnitType, unit)}`;
+}
+
 export function formatPackagingLabel(
   packingQty: number | null,
   unit: ProductUnit | string | null,
+  stockUnitType: StockUnitType = "carton",
 ): string {
+  if (stockUnitType === "loose") {
+    return `散件（${unit || "pcs"}）`;
+  }
   if (packingQty === null) {
     return "装箱数未填写";
   }
@@ -94,11 +121,17 @@ export function getMovementDelta(
 export function formatMovementQuantity(
   movement: Pick<
     InventoryMovement,
-    "movement_type" | "quantity" | "before_carton_count" | "after_carton_count"
+    | "movement_type"
+    | "quantity"
+    | "before_carton_count"
+    | "after_carton_count"
+    | "stock_unit_type_snapshot"
+    | "unit_snapshot"
   >,
 ): string {
   const delta = getMovementDelta(movement);
-  return `${delta > 0 ? "+" : ""}${delta} 箱`;
+  const unitLabel = formatStockUnit(movement.stock_unit_type_snapshot, movement.unit_snapshot);
+  return `${delta > 0 ? "+" : ""}${delta} ${unitLabel}`;
 }
 
 export function getProductImageUrl(imagePath: string | null | undefined): string | null {

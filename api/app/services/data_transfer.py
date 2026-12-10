@@ -13,7 +13,7 @@ import tempfile
 from typing import Any, Literal
 import zipfile
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import begin_write_transaction
@@ -28,6 +28,7 @@ from app.schemas import (
     DataImportPreviewRead,
     DataImportPreviewSummaryRead,
     ProductUnit,
+    StockUnitType,
 )
 from app.services import product_codes
 from app.services.images import MAX_PRODUCT_IMAGE_BYTES, save_product_main_image, validate_product_image_bytes
@@ -71,11 +72,12 @@ ALLOWED_ITEM_KEYS = frozenset(
         "packagings",
     }
 )
-ALLOWED_PACKAGING_KEYS = frozenset({"packing_qty", "carton_count"})
+ALLOWED_PACKAGING_KEYS = frozenset({"stock_unit_type", "packing_qty", "carton_count"})
 
 
 @dataclass(frozen=True)
 class _ValidatedPackaging:
+    stock_unit_type: StockUnitType
     packing_qty: int | None
     carton_count: int
 
@@ -126,13 +128,14 @@ def build_import_template(db: Session) -> dict[str, Any]:
             "每款商品必须填写 image（例如 \"images/SAMPLE-001.jpg\"），支持 JPG/PNG/WEBP；缺失或无效图片会被拦截。",
             "warehouse 必须精确匹配 reference.warehouses 中的仓库名称。",
             "category 必须使用「一级分类/二级分类」格式，且精确匹配 reference.categories。",
-            "packagings 至少包含 1 个规格；单包装时 packing_qty 可为 null，多包装时须为不重复正整数；carton_count 为可选期初箱数（默认 0，大于 0 将自动生成「批量导入期初入库」IN 流水）。",
+            "packagings 至少包含 1 个规格；stock_unit_type 可选 \"carton\"（默认整箱）或 \"loose\"（散件按 pcs/set 计，最多 1 条且 packing_qty 须为 null）；整箱单包装时 packing_qty 可为 null，多包装时须为不重复正整数；carton_count 为可选期初库存数量（默认 0，大于 0 将自动生成「批量导入期初入库」IN 流水）。",
             "unit 仅支持 \"pcs\"、\"set\" 或 null；price 为 RMB 单价字符串（最多两位小数）或 null。",
         ],
         "reference": {
             "warehouses": [warehouse.name for warehouse in warehouses],
             "categories": category_paths,
             "units": ["pcs", "set", None],
+            "stock_unit_types": ["carton", "loose"],
         },
         "items": [
             {
@@ -144,7 +147,7 @@ def build_import_template(db: Session) -> dict[str, Any]:
                 "price": "18.50",
                 "remark": "示例商品（单包装，含期初库存）",
                 "image": "images/SAMPLE-001.jpg",
-                "packagings": [{"packing_qty": 24, "carton_count": 10}],
+                "packagings": [{"stock_unit_type": "carton", "packing_qty": 24, "carton_count": 10}],
             },
             {
                 "warehouse": sample_warehouse,
@@ -156,9 +159,20 @@ def build_import_template(db: Session) -> dict[str, Any]:
                 "remark": "示例商品（多包装，无期初库存）",
                 "image": "images/SAMPLE-002.jpg",
                 "packagings": [
-                    {"packing_qty": 12, "carton_count": 0},
-                    {"packing_qty": 24, "carton_count": 0},
+                    {"stock_unit_type": "carton", "packing_qty": 12, "carton_count": 0},
+                    {"stock_unit_type": "carton", "packing_qty": 24, "carton_count": 0},
                 ],
+            },
+            {
+                "warehouse": sample_warehouse,
+                "category": sample_category,
+                "original_product_code": "SAMPLE-003",
+                "size": "10×10×15cm",
+                "unit": "pcs",
+                "price": "6.50",
+                "remark": "示例商品（散件按个数入库）",
+                "image": "images/SAMPLE-003.jpg",
+                "packagings": [{"stock_unit_type": "loose", "packing_qty": None, "carton_count": 200}],
             },
         ],
     }
@@ -266,6 +280,7 @@ def commit_import(
                 updated_at=created_at_utc,
                 packagings=[
                     ProductPackaging(
+                        stock_unit_type=pkg.stock_unit_type,
                         packing_qty=pkg.packing_qty,
                         carton_count=pkg.carton_count,
                         sort_order=sort_order,
@@ -282,6 +297,7 @@ def commit_import(
 
         initial_movement_count = 0
         total_initial_cartons = 0
+        total_initial_loose_qty = 0
         for product, _pkgs in created_pairs:
             for packaging in product.packagings:
                 if packaging.carton_count > 0:
@@ -295,13 +311,17 @@ def commit_import(
                             before_carton_count=0,
                             after_carton_count=packaging.carton_count,
                             packing_qty_snapshot=packaging.packing_qty,
+                            stock_unit_type_snapshot=packaging.stock_unit_type,
                             unit_snapshot=product.unit,
                             remark=INITIAL_STOCK_MOVEMENT_REMARK,
                             created_at=created_at_utc,
                         )
                     )
                     initial_movement_count += 1
-                    total_initial_cartons += packaging.carton_count
+                    if packaging.stock_unit_type == "loose":
+                        total_initial_loose_qty += packaging.carton_count
+                    else:
+                        total_initial_cartons += packaging.carton_count
 
         db.commit()
         return DataImportCommitRead(
@@ -310,6 +330,7 @@ def commit_import(
             image_count=len(saved_image_paths),
             initial_movement_count=initial_movement_count,
             total_initial_cartons=total_initial_cartons,
+            total_initial_loose_qty=total_initial_loose_qty,
             first_product_code=allocated_codes[0] if allocated_codes else None,
             last_product_code=allocated_codes[-1] if allocated_codes else None,
             created_product_codes=allocated_codes,
@@ -373,13 +394,31 @@ def get_export_summary(
             packaging_count=0,
             image_count=0,
             total_carton_count=0,
+            total_loose_qty=0,
             estimated_image_bytes=0,
         )
 
-    packaging_count_raw, total_carton_raw = db.execute(
+    packaging_count_raw, total_carton_raw, total_loose_raw = db.execute(
         select(
             func.count(ProductPackaging.id),
-            func.coalesce(func.sum(ProductPackaging.carton_count), 0),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (ProductPackaging.stock_unit_type == "carton", ProductPackaging.carton_count),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (ProductPackaging.stock_unit_type == "loose", ProductPackaging.carton_count),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
         ).where(ProductPackaging.product_id.in_(filtered_id_select))
     ).one()
 
@@ -416,6 +455,7 @@ def get_export_summary(
         packaging_count=int(packaging_count_raw or 0),
         image_count=image_count,
         total_carton_count=int(total_carton_raw or 0),
+        total_loose_qty=int(total_loose_raw or 0),
         estimated_image_bytes=estimated_image_bytes,
     )
 
@@ -466,10 +506,12 @@ def build_export_payload(
     serialized_items: list[dict[str, Any]] = []
     packaging_count = 0
     total_carton_count = 0
+    total_loose_qty = 0
 
     for product in products:
         packaging_count += len(product.packagings)
         total_carton_count += product.total_carton_count
+        total_loose_qty += product.loose_qty
 
         image_arcname: str | None = None
         disk_path = _resolve_existing_image(uploads_root, product.image_path)
@@ -494,8 +536,10 @@ def build_export_payload(
                 "remark": product.remark,
                 "image": image_arcname,
                 "total_carton_count": product.total_carton_count,
+                "loose_qty": product.loose_qty,
                 "packagings": [
                     {
+                        "stock_unit_type": pkg.stock_unit_type,
                         "packing_qty": pkg.packing_qty,
                         "carton_count": pkg.carton_count,
                     }
@@ -525,6 +569,7 @@ def build_export_payload(
             "packaging_count": packaging_count,
             "image_count": len(images_to_pack),
             "total_carton_count": total_carton_count,
+            "total_loose_qty": total_loose_qty,
         },
         "field_guide": {
             "product_code": "系统唯一商品编号（按月自动分配）",
@@ -537,8 +582,9 @@ def build_export_payload(
             "price": "单价（RMB，两位小数字符串或 null）",
             "remark": "商品备注",
             "image": "ZIP 包内图片相对路径（WebP，若商品暂无主图则为 null）",
-            "packagings": "包装规格列表：packing_qty=每箱装箱数，carton_count=当前库存箱数",
-            "total_carton_count": "所有包装当前库存箱数合计",
+            "packagings": "包装规格列表：stock_unit_type=carton(整箱)/loose(散件)，packing_qty=每箱装箱数（散件为 null），carton_count=当前箱数或散件个数",
+            "total_carton_count": "所有整箱包装当前库存箱数合计",
+            "loose_qty": "当前散件库存个数合计（pcs/set）",
         },
         "items": serialized_items,
     }
@@ -704,7 +750,16 @@ def _validate_import_bundle(
         packaging_count = sum(len(item.packagings) for item in preview_items)
         image_count = sum(1 for item in preview_items if item.has_image)
         total_initial_cartons = sum(
-            pkg.carton_count for item in preview_items for pkg in item.packagings
+            pkg.carton_count
+            for item in preview_items
+            for pkg in item.packagings
+            if pkg.stock_unit_type == "carton"
+        )
+        total_initial_loose_qty = sum(
+            pkg.carton_count
+            for item in preview_items
+            for pkg in item.packagings
+            if pkg.stock_unit_type == "loose"
         )
 
         preview = DataImportPreviewRead(
@@ -718,6 +773,7 @@ def _validate_import_bundle(
                 packaging_count=packaging_count,
                 image_count=image_count,
                 total_initial_cartons=total_initial_cartons,
+                total_initial_loose_qty=total_initial_loose_qty,
                 warning_count=len(all_warnings),
             ),
             items=preview_items,
@@ -1007,7 +1063,11 @@ def _validate_one_item(
         image=image_rel_path,
         has_image=image_bytes is not None,
         packagings=[
-            DataImportPreviewPackagingRead(packing_qty=pkg.packing_qty, carton_count=pkg.carton_count)
+            DataImportPreviewPackagingRead(
+                stock_unit_type=pkg.stock_unit_type,
+                packing_qty=pkg.packing_qty,
+                carton_count=pkg.carton_count,
+            )
             for pkg in validated_packagings
         ],
         warnings=[issue.message for issue in warnings],
@@ -1086,12 +1146,24 @@ def _parse_packagings(raw_packagings: Any) -> tuple[list[_ValidatedPackaging], l
             errors.append(f"第 {idx} 个包装规格包含未定义字段：{', '.join(sorted(extra))}。")
             continue
 
+        raw_unit_type = entry.get("stock_unit_type", "carton")
+        if raw_unit_type is None:
+            stock_unit_type: StockUnitType = "carton"
+        elif raw_unit_type in {"carton", "loose"}:
+            stock_unit_type = raw_unit_type  # type: ignore[assignment]
+        else:
+            errors.append(f"第 {idx} 个包装的 stock_unit_type 仅支持 \"carton\" 或 \"loose\"。")
+            continue
+
         raw_qty = entry.get("packing_qty")
         packing_qty: int | None
         if raw_qty is None:
             packing_qty = None
         elif isinstance(raw_qty, bool) or not isinstance(raw_qty, int) or raw_qty <= 0:
             errors.append(f"第 {idx} 个包装的 packing_qty 须为正整数或 null。")
+            continue
+        elif stock_unit_type == "loose":
+            errors.append(f"第 {idx} 个散件规格的 packing_qty 必须为 null。")
             continue
         else:
             packing_qty = raw_qty
@@ -1105,15 +1177,24 @@ def _parse_packagings(raw_packagings: Any) -> tuple[list[_ValidatedPackaging], l
         else:
             carton_count = raw_carton
 
-        parsed.append(_ValidatedPackaging(packing_qty=packing_qty, carton_count=carton_count))
+        parsed.append(
+            _ValidatedPackaging(
+                stock_unit_type=stock_unit_type,
+                packing_qty=packing_qty,
+                carton_count=carton_count,
+            )
+        )
 
     if errors:
         return parsed, errors
 
-    quantities = [pkg.packing_qty for pkg in parsed]
-    if len(quantities) > 1 and any(qty is None for qty in quantities):
+    loose_pkgs = [pkg for pkg in parsed if pkg.stock_unit_type == "loose"]
+    if len(loose_pkgs) > 1:
+        errors.append("同一商品最多只能包含 1 条散件规格（stock_unit_type=\"loose\"）。")
+    carton_quantities = [pkg.packing_qty for pkg in parsed if pkg.stock_unit_type == "carton"]
+    if len(carton_quantities) > 1 and any(qty is None for qty in carton_quantities):
         errors.append("多包装规格的每箱装箱数（packing_qty）不能为空。")
-    if len(quantities) != len(set(quantities)):
+    if len(carton_quantities) != len(set(carton_quantities)):
         errors.append("同一商品的包装规格不能包含重复的装箱数。")
     return parsed, errors
 

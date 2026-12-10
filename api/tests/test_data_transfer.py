@@ -154,6 +154,7 @@ def test_zip_import_preview_commit_and_initial_stock_movements(
         "packaging_count": 3,
         "image_count": 2,
         "total_initial_cartons": 10,
+        "total_initial_loose_qty": 0,
         "warning_count": 0,
     }
     assert preview_data["items"][0]["unit"] == "pcs"
@@ -482,3 +483,71 @@ def test_export_beyond_100_products_with_filters_zip_only(auth_client: TestClien
     # Pure JSON export format is no longer accepted
     bad_fmt_res = auth_client.post("/api/data-transfer/export", json={"format": "json"})
     assert bad_fmt_res.status_code == 422
+
+
+def test_zip_import_and_export_with_loose_stock(auth_client: TestClient, db_session) -> None:
+    _seed_master_data(auth_client)
+    manifest = {
+        "schema_version": 1,
+        "kind": "inventory_import",
+        "items": [
+            {
+                "warehouse": "义乌仓",
+                "category": "花瓶/玻璃花瓶",
+                "original_product_code": "LOOSE-1",
+                "unit": "pcs",
+                "image": "images/loose.png",
+                "packagings": [
+                    {"stock_unit_type": "carton", "packing_qty": 12, "carton_count": 2},
+                    {"stock_unit_type": "loose", "packing_qty": None, "carton_count": 85},
+                ],
+            }
+        ],
+    }
+    raw_zip = _make_zip_bytes(
+        {
+            "manifest.json": json.dumps(manifest, ensure_ascii=False).encode("utf-8"),
+            "images/loose.png": _make_image_bytes("PNG", (30, 140, 200)),
+        }
+    )
+
+    preview = auth_client.post(
+        "/api/data-transfer/import/preview",
+        files={"file": ("loose.zip", raw_zip, "application/zip")},
+    )
+    assert preview.status_code == 200, preview.text
+    p_data = preview.json()
+    assert p_data["valid"] is True
+    assert p_data["summary"]["total_initial_cartons"] == 2
+    assert p_data["summary"]["total_initial_loose_qty"] == 85
+
+    commit = auth_client.post(
+        "/api/data-transfer/import/commit",
+        files={"file": ("loose.zip", raw_zip, "application/zip")},
+    )
+    assert commit.status_code == 200, commit.text
+    c_data = commit.json()
+    assert c_data["total_initial_cartons"] == 2
+    assert c_data["total_initial_loose_qty"] == 85
+    assert c_data["initial_movement_count"] == 2
+
+    db_session.expire_all()
+    movements = list(db_session.scalars(select(InventoryMovement).order_by(InventoryMovement.id.asc())).all())
+    assert [m.stock_unit_type_snapshot for m in movements] == ["carton", "loose"]
+    assert [m.quantity for m in movements] == [2, 85]
+
+    summary = auth_client.get("/api/data-transfer/export/summary").json()
+    assert summary["total_carton_count"] == 2
+    assert summary["total_loose_qty"] == 85
+
+    exp_res = auth_client.post("/api/data-transfer/export", json={"format": "zip"})
+    assert exp_res.status_code == 200
+    with zipfile.ZipFile(BytesIO(exp_res.content)) as exported:
+        exp_manifest = json.loads(exported.read("manifest.json").decode("utf-8"))
+        assert exp_manifest["summary"]["total_carton_count"] == 2
+        assert exp_manifest["summary"]["total_loose_qty"] == 85
+        assert exp_manifest["items"][0]["loose_qty"] == 85
+        assert exp_manifest["items"][0]["packagings"] == [
+            {"stock_unit_type": "carton", "packing_qty": 12, "carton_count": 2},
+            {"stock_unit_type": "loose", "packing_qty": None, "carton_count": 85},
+        ]

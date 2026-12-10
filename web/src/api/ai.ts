@@ -1,3 +1,4 @@
+import type { StockUnitType } from "@/types/inventory";
 import { requestJson } from "./client";
 
 export interface AiStatus {
@@ -33,6 +34,7 @@ export interface AiPendingAction {
 }
 
 export interface AiProductCardPackaging {
+  stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
 }
@@ -49,6 +51,7 @@ export interface AiProductCard {
   unit: string | null;
   price: string | null;
   total_carton_count: number;
+  loose_qty?: number;
   packagings: AiProductCardPackaging[];
 }
 

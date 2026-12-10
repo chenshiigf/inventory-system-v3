@@ -21,6 +21,8 @@ import {
   formatMovementQuantity,
   formatPackagingLabel,
   formatPrice,
+  formatStockCount,
+  formatStockUnit,
   getMovementDelta,
   getMovementLabel,
 } from "@/lib/formatters";
@@ -118,7 +120,8 @@ export default function ProductDetailPage() {
       title: "包装规格",
       key: "packing_qty",
       width: 220,
-      render: (_v, row) => formatPackagingLabel(row.packing_qty, detail?.unit ?? null),
+      render: (_v, row) =>
+        formatPackagingLabel(row.packing_qty, detail?.unit ?? null, row.stock_unit_type ?? "carton"),
     },
     {
       title: "单位",
@@ -132,8 +135,10 @@ export default function ProductDetailPage() {
       key: "carton_count",
       width: 140,
       align: "right",
-      render: (val: number) => (
-        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>{val} 箱</strong>
+      render: (val: number, row) => (
+        <strong style={val < 0 ? { color: "#cf1322" } : undefined}>
+          {formatStockCount(val, row.stock_unit_type, detail?.unit)}
+        </strong>
       ),
     },
   ];
@@ -161,12 +166,17 @@ export default function ProductDetailPage() {
       title: "包装",
       key: "packing",
       width: 130,
-      render: (_v, row) => formatPackagingLabel(row.packing_qty_snapshot, row.unit_snapshot),
+      render: (_v, row) =>
+        formatPackagingLabel(
+          row.packing_qty_snapshot,
+          row.unit_snapshot,
+          row.stock_unit_type_snapshot ?? "carton",
+        ),
     },
     {
-      title: "变动箱数",
+      title: "变动数量",
       key: "delta",
-      width: 100,
+      width: 110,
       align: "right",
       render: (_v, row) => {
         const delta = getMovementDelta(row);
@@ -180,14 +190,15 @@ export default function ProductDetailPage() {
     {
       title: "库存变化",
       key: "before_after",
-      width: 128,
+      width: 148,
       align: "center",
       render: (_v, row) => (
         <span style={{ whiteSpace: "nowrap" }}>
           {row.before_carton_count} →{" "}
           <span style={row.after_carton_count < 0 ? { color: "#cf1322", fontWeight: 600 } : undefined}>
             {row.after_carton_count}
-          </span>
+          </span>{" "}
+          {formatStockUnit(row.stock_unit_type_snapshot, row.unit_snapshot)}
         </span>
       ),
     },
@@ -287,9 +298,20 @@ export default function ProductDetailPage() {
             <Descriptions.Item label="单位">{detail.unit ?? "—"}</Descriptions.Item>
             <Descriptions.Item label="单价">{formatPrice(detail.price)}</Descriptions.Item>
             <Descriptions.Item label="当前总库存">
-              <strong style={detail.total_carton_count < 0 ? { color: "#cf1322" } : undefined}>
-                {detail.total_carton_count} 箱
-              </strong>
+              <Space size={8} wrap>
+                {(detail.packagings.some((p) => (p.stock_unit_type ?? "carton") === "carton") ||
+                  detail.packagings.length === 0) && (
+                  <strong style={detail.total_carton_count < 0 ? { color: "#cf1322" } : undefined}>
+                    {detail.total_carton_count} 箱
+                  </strong>
+                )}
+                {(detail.loose_qty ?? 0) !== 0 ||
+                detail.packagings.some((p) => p.stock_unit_type === "loose") ? (
+                  <Tag color={(detail.loose_qty ?? 0) < 0 ? "error" : "cyan"} style={{ marginInlineEnd: 0 }}>
+                    散件 {detail.loose_qty ?? 0} {detail.unit || "pcs"}
+                  </Tag>
+                ) : null}
+              </Space>
             </Descriptions.Item>
             <Descriptions.Item label="创建时间">
               {formatBeijingTime(detail.created_at)}

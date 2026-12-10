@@ -540,6 +540,70 @@ def test_mcp_protocol_full_operational_workflow(settings_factory, tmp_path: Path
         assert not img_clr["isError"]
         assert json.loads(img_clr_c[0]["text"])["product"]["image_path"] is None
 
+        # Loose stock MCP workflow: create loose product -> stock_in -> stock_out -> stock_adjust
+        cp_loose, cp_loose_c = call(
+            "create_product",
+            {
+                "category_id": child["id"],
+                "warehouse_id": wh["id"],
+                "stock_unit_type": "loose",
+                "unit": "pcs",
+                "dry_run": False,
+            },
+        )
+        assert not cp_loose["isError"]
+        loose_prod = json.loads(cp_loose_c[0]["text"])["product"]
+        assert loose_prod["packagings"][0]["stock_unit_type"] == "loose"
+
+        l_in_prev, l_in_prev_c = call(
+            "stock_in",
+            {
+                "product_code": loose_prod["product_code"],
+                "stock_unit_type": "loose",
+                "quantity": 60,
+            },
+        )
+        assert not l_in_prev["isError"]
+        l_in_data = json.loads(l_in_prev_c[0]["text"])
+        assert l_in_data["stock_unit_type"] == "loose"
+
+        l_in_ok, _ = call(
+            "stock_in",
+            {
+                "product_code": loose_prod["product_code"],
+                "stock_unit_type": "loose",
+                "quantity": 60,
+                "expected_carton_count": l_in_data["expected_carton_count"],
+                "idempotency_key": l_in_data["idempotency_key"],
+                "dry_run": False,
+            },
+        )
+        assert not l_in_ok["isError"]
+        assert client.get(f"/api/products/{loose_prod['id']}").json()["loose_qty"] == 60
+
+        l_out_prev, l_out_prev_c = call(
+            "stock_out",
+            {
+                "product_code": loose_prod["product_code"],
+                "stock_unit_type": "loose",
+                "quantity": 15,
+            },
+        )
+        l_out_data = json.loads(l_out_prev_c[0]["text"])
+        l_out_ok, _ = call(
+            "stock_out",
+            {
+                "product_code": loose_prod["product_code"],
+                "stock_unit_type": "loose",
+                "quantity": 15,
+                "expected_carton_count": l_out_data["expected_carton_count"],
+                "idempotency_key": l_out_data["idempotency_key"],
+                "dry_run": False,
+            },
+        )
+        assert not l_out_ok["isError"]
+        assert client.get(f"/api/products/{loose_prod['id']}").json()["loose_qty"] == 45
+
 
 def test_mcp_stdio_subprocess_smoke() -> None:
     script = Path(__file__).resolve().parents[1] / "scripts" / "inventory_mcp.py"

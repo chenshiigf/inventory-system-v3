@@ -9,6 +9,7 @@ import {
   formatBeijingTime,
   formatMovementQuantity,
   formatPackagingLabel,
+  formatStockUnit,
   getMovementDelta,
   getMovementLabel,
 } from "@/lib/formatters";
@@ -169,13 +170,18 @@ export default function MovementsPage() {
     {
       title: "包装规格快照",
       key: "packaging",
-      width: 120,
-      render: (_v, row) => formatPackagingLabel(row.packing_qty_snapshot, row.unit_snapshot),
+      width: 132,
+      render: (_v, row) =>
+        formatPackagingLabel(
+          row.packing_qty_snapshot,
+          row.unit_snapshot,
+          row.stock_unit_type_snapshot ?? "carton",
+        ),
     },
     {
-      title: "变动箱数",
+      title: "变动数量",
       key: "delta",
-      width: 92,
+      width: 104,
       align: "right",
       render: (_v, row) => {
         const delta = getMovementDelta(row);
@@ -189,7 +195,7 @@ export default function MovementsPage() {
     {
       title: "库存变化",
       key: "before_after",
-      width: 148,
+      width: 156,
       align: "center",
       render: (_v, row) => (
         <span style={{ whiteSpace: "nowrap" }}>
@@ -197,7 +203,7 @@ export default function MovementsPage() {
           <span style={row.after_carton_count < 0 ? { color: "#cf1322", fontWeight: 600 } : undefined}>
             {row.after_carton_count}
           </span>{" "}
-          箱
+          {formatStockUnit(row.stock_unit_type_snapshot, row.unit_snapshot)}
         </span>
       ),
     },

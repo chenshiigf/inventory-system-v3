@@ -4,16 +4,19 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import { buildCategoryCascaderOptions, findCategoryPath } from "@/lib/categories";
+import { formatStockCount, formatStockUnit } from "@/lib/formatters";
 import type {
   CategoryTreeNode,
   Product,
   ProductUnit,
+  StockUnitType,
   Warehouse,
 } from "@/types/inventory";
 
 interface PackagingDraft {
   key: string;
   id: number | null;
+  stockUnitType: StockUnitType;
   packingQty: string;
   cartonCount: number;
 }
@@ -82,10 +85,11 @@ export default function ProductEditorModal({
           ? product.packagings.map((p) => ({
               key: `existing-${p.id}`,
               id: p.id,
+              stockUnitType: p.stock_unit_type ?? "carton",
               packingQty: p.packing_qty !== null ? String(p.packing_qty) : "",
               cartonCount: p.carton_count,
             }))
-          : [{ key: newRowKey(), id: null, packingQty: "", cartonCount: 0 }],
+          : [{ key: newRowKey(), id: null, stockUnitType: "carton", packingQty: "", cartonCount: 0 }],
       );
     } else {
       setWarehouseId(warehouses.length === 1 ? warehouses[0].id : undefined);
@@ -96,7 +100,7 @@ export default function ProductEditorModal({
       setUnit(undefined);
       setPrice("");
       setRemark("");
-      setPackagings([{ key: newRowKey(), id: null, packingQty: "", cartonCount: 0 }]);
+      setPackagings([{ key: newRowKey(), id: null, stockUnitType: "carton", packingQty: "", cartonCount: 0 }]);
     }
   }, [open, product, warehouses, categoryTree]);
 
@@ -145,17 +149,39 @@ export default function ProductEditorModal({
       return;
     }
 
-    const parsedPackagings: Array<{ id?: number | null; packing_qty: number | null }> = [];
+    const parsedPackagings: Array<{
+      id?: number | null;
+      stock_unit_type: StockUnitType;
+      packing_qty: number | null;
+    }> = [];
     const seenQuantities = new Set<number>();
+    const cartonRows = packagings.filter((row) => row.stockUnitType === "carton");
+    const looseRows = packagings.filter((row) => row.stockUnitType === "loose");
+    if (looseRows.length > 1) {
+      setError("同一商品最多只能有 1 条散件规格。");
+      return;
+    }
 
     for (let i = 0; i < packagings.length; i += 1) {
+      if (packagings[i].stockUnitType === "loose") {
+        parsedPackagings.push({
+          id: packagings[i].id,
+          stock_unit_type: "loose",
+          packing_qty: null,
+        });
+        continue;
+      }
       const raw = packagings[i].packingQty.trim();
       if (!raw) {
-        if (packagings.length > 1) {
-          setError(`多包装规格下，第 ${i + 1} 行每箱装箱数不能为空。`);
+        if (cartonRows.length > 1) {
+          setError(`多整箱规格下，第 ${i + 1} 行每箱装箱数不能为空。`);
           return;
         }
-        parsedPackagings.push({ id: packagings[i].id, packing_qty: null });
+        parsedPackagings.push({
+          id: packagings[i].id,
+          stock_unit_type: "carton",
+          packing_qty: null,
+        });
         continue;
       }
       if (!/^\d+$/.test(raw) || Number(raw) <= 0 || !Number.isSafeInteger(Number(raw))) {
@@ -168,7 +194,11 @@ export default function ProductEditorModal({
         return;
       }
       seenQuantities.add(qty);
-      parsedPackagings.push({ id: packagings[i].id, packing_qty: qty });
+      parsedPackagings.push({
+        id: packagings[i].id,
+        stock_unit_type: "carton",
+        packing_qty: qty,
+      });
     }
 
     setSubmitting(true);
@@ -186,8 +216,8 @@ export default function ProductEditorModal({
           remark: remark.trim() || null,
           packagings: parsedPackagings.map((p) =>
             p.id !== null && p.id !== undefined
-              ? { id: p.id, packing_qty: p.packing_qty }
-              : { packing_qty: p.packing_qty },
+              ? { id: p.id, stock_unit_type: p.stock_unit_type, packing_qty: p.packing_qty }
+              : { stock_unit_type: p.stock_unit_type, packing_qty: p.packing_qty },
           ),
         });
       } else {
@@ -201,6 +231,7 @@ export default function ProductEditorModal({
           price: trimmedPrice || null,
           remark: remark.trim() || null,
           packagings: parsedPackagings.map((p) => ({
+            stock_unit_type: p.stock_unit_type,
             packing_qty: p.packing_qty,
             carton_count: 0,
           })),
@@ -342,78 +373,130 @@ export default function ProductEditorModal({
               包装规格<span className="required-mark">*</span>{" "}
               {!isEdit && (
                 <span style={{ fontWeight: 400, fontSize: 12, color: "#697386" }}>
-                  （新建商品初始库存固定为 0 箱，创建后通过「入库」增加）
+                  （新建商品初始库存固定为 0，创建后通过「入库」增加）
                 </span>
               )}
             </span>
-            <Button
-              size="small"
-              icon={<PlusOutlined />}
-              onClick={() =>
-                setPackagings((prev) => [
-                  ...prev,
-                  { key: newRowKey(), id: null, packingQty: "", cartonCount: 0 },
-                ])
-              }
-            >
-              添加包装
-            </Button>
+            <Space size={8}>
+              <Button
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={() =>
+                  setPackagings((prev) => [
+                    ...prev,
+                    { key: newRowKey(), id: null, stockUnitType: "carton", packingQty: "", cartonCount: 0 },
+                  ])
+                }
+              >
+                添加整箱包装
+              </Button>
+              {!packagings.some((p) => p.stockUnitType === "loose") && (
+                <Button
+                  size="small"
+                  icon={<PlusOutlined />}
+                  onClick={() =>
+                    setPackagings((prev) => [
+                      ...prev,
+                      { key: newRowKey(), id: null, stockUnitType: "loose", packingQty: "", cartonCount: 0 },
+                    ])
+                  }
+                >
+                  添加散件规格
+                </Button>
+              )}
+            </Space>
           </div>
           <div style={{ display: "grid", gap: 8 }}>
-            {packagings.map((row, index) => {
-              const cannotDeleteReason =
-                packagings.length <= 1
-                  ? "至少保留 1 个包装规格"
-                  : row.cartonCount !== 0
-                    ? "该包装当前库存不为 0，请先盘点调整为 0 再删除"
-                    : null;
+            {(() => {
+              const cartonRowCount = packagings.filter((p) => p.stockUnitType === "carton").length;
+              return packagings.map((row, index) => {
+                const cannotDeleteReason =
+                  packagings.length <= 1
+                    ? "至少保留 1 个库存规格"
+                    : row.cartonCount !== 0
+                      ? "该规格当前库存不为 0，请先盘点调整为 0 再删除"
+                      : null;
+                const anotherHasLoose = packagings.some(
+                  (p) => p.key !== row.key && p.stockUnitType === "loose",
+                );
 
-              return (
-                <div
-                  key={row.key}
-                  style={{ display: "flex", alignItems: "center", gap: 8 }}
-                >
-                  <span style={{ width: 64, color: "#697386", fontSize: 12 }}>
-                    包装 {index + 1}
-                  </span>
-                  <Input
-                    style={{ flex: 1 }}
-                    placeholder={
-                      packagings.length > 1
-                        ? "每箱装箱数（必填正整数）"
-                        : "每箱装箱数（单包装可留空）"
-                    }
-                    value={row.packingQty}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPackagings((prev) =>
-                        prev.map((item) =>
-                          item.key === row.key ? { ...item, packingQty: val } : item,
-                        ),
-                      );
-                    }}
-                  />
-                  {isEdit && (
-                    <Tag style={{ margin: 0, minWidth: 82, textAlign: "center" }}>
-                      当前 {row.cartonCount} 箱
-                    </Tag>
-                  )}
-                  {packagings.length > 1 && (
-                    <Tooltip title={cannotDeleteReason ?? "删除此包装"}>
-                      <Button
-                        size="small"
-                        danger
-                        icon={<DeleteOutlined />}
-                        disabled={cannotDeleteReason !== null}
-                        onClick={() =>
-                          setPackagings((prev) => prev.filter((item) => item.key !== row.key))
-                        }
+                return (
+                  <div
+                    key={row.key}
+                    style={{ display: "flex", alignItems: "center", gap: 8 }}
+                  >
+                    <span style={{ width: 52, color: "#697386", fontSize: 12 }}>
+                      规格 {index + 1}
+                    </span>
+                    <Select
+                      style={{ width: 88 }}
+                      value={row.stockUnitType}
+                      disabled={row.cartonCount !== 0}
+                      options={[
+                        { value: "carton", label: "整箱" },
+                        { value: "loose", label: "散件", disabled: anotherHasLoose },
+                      ]}
+                      onChange={(nextType: StockUnitType) => {
+                        setPackagings((prev) =>
+                          prev.map((item) =>
+                            item.key === row.key
+                              ? {
+                                  ...item,
+                                  stockUnitType: nextType,
+                                  packingQty: nextType === "loose" ? "" : item.packingQty,
+                                }
+                              : item,
+                          ),
+                        );
+                      }}
+                    />
+                    {row.stockUnitType === "loose" ? (
+                      <Input
+                        style={{ flex: 1 }}
+                        disabled
+                        value={`散件库存（按 ${formatStockUnit("loose", unit)} 计数，无装箱数）`}
                       />
-                    </Tooltip>
-                  )}
-                </div>
-              );
-            })}
+                    ) : (
+                      <Input
+                        style={{ flex: 1 }}
+                        placeholder={
+                          cartonRowCount > 1
+                            ? "每箱装箱数（必填正整数）"
+                            : "每箱装箱数（单整箱可留空）"
+                        }
+                        value={row.packingQty}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPackagings((prev) =>
+                            prev.map((item) =>
+                              item.key === row.key ? { ...item, packingQty: val } : item,
+                            ),
+                          );
+                        }}
+                      />
+                    )}
+                    {isEdit && (
+                      <Tag style={{ margin: 0, minWidth: 88, textAlign: "center" }}>
+                        当前 {formatStockCount(row.cartonCount, row.stockUnitType, unit)}
+                      </Tag>
+                    )}
+                    {packagings.length > 1 && (
+                      <Tooltip title={cannotDeleteReason ?? "删除此规格"}>
+                        <Button
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined />}
+                          disabled={cannotDeleteReason !== null}
+                          onClick={() =>
+                            setPackagings((prev) => prev.filter((item) => item.key !== row.key))
+                          }
+                        />
+                      </Tooltip>
+                    )}
+                  </div>
+                );
+              });
+            })()}
           </div>
         </div>
 

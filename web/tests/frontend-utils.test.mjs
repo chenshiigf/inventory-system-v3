@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   formatBeijingTime,
   formatMovementQuantity,
+  formatPackagingLabel,
+  formatStockCount,
   getProductImageUrl,
   parseContentDispositionFilename,
 } from "../src/lib/formatters.ts";
@@ -250,4 +252,88 @@ test("evaluateInventoryConflict catches bulk unset packing, doubled packing, cle
   );
   assert.equal(inactive.inactive, true);
   assert.equal(inactive.matchedPackaging, null);
+});
+
+test("loose-piece formatters, page edit skip, and visual outbound loose matching", () => {
+  assert.equal(formatPackagingLabel(null, "pcs", "loose"), "散件（pcs）");
+  assert.equal(formatPackagingLabel(null, null, "loose"), "散件（pcs）");
+  assert.equal(formatStockCount(50, "loose", "set"), "50 set");
+  assert.equal(formatStockCount(3, "carton", "pcs"), "3 箱");
+
+  assert.equal(
+    formatMovementQuantity({
+      movement_type: "OUT",
+      quantity: 25,
+      before_carton_count: 100,
+      after_carton_count: 75,
+      stock_unit_type_snapshot: "loose",
+      unit_snapshot: "pcs",
+    }),
+    "-25 pcs",
+  );
+
+  // Mixed carton + loose product: single carton row allowed to have null packing_qty without blocking
+  const mixedEdit = prepareProductPageEdit(
+    [
+      {
+        id: 20,
+        category_id: 2,
+        warehouse_id: 1,
+        product_code: "261202",
+        original_product_code: null,
+        is_active: true,
+        image_path: null,
+        size: "",
+        unit: "pcs",
+        price: null,
+        remark: null,
+        total_carton_count: 0,
+        loose_qty: 80,
+        created_at: "2026-12-04T01:00:00",
+        updated_at: "2026-12-04T02:00:00",
+        packagings: [
+          { id: 301, stock_unit_type: "carton", packing_qty: 24, carton_count: 0, sort_order: 0 },
+          { id: 302, stock_unit_type: "loose", packing_qty: null, carton_count: 80, sort_order: 1 },
+        ],
+      },
+    ],
+    {
+      20: { packingQuantities: { 301: "" } },
+    },
+  );
+  assert.equal(mixedEdit.error, null);
+  assert.deepEqual(mixedEdit.items[0].packagings, [
+    { id: 301, previous_packing_qty: 24, packing_qty: null },
+  ]);
+
+  // Visual outbound loose quantity matching
+  const looseProd = {
+    product_id: 9,
+    product_code: "261209",
+    original_product_code: null,
+    is_active: true,
+    category_id: 2,
+    category_name: "花瓶",
+    warehouse_id: 1,
+    warehouse_name: "一号仓",
+    size: "",
+    unit: "pcs",
+    remark: null,
+    image_path: null,
+    packagings: [{ id: 901, stock_unit_type: "loose", packing_qty: null, carton_count: 40, sort_order: 0 }],
+  };
+  const looseMatch = evaluateInventoryConflict(looseProd, {
+    cartons: null,
+    packing_qty: null,
+    loose_qty: 50,
+    source: "delivery",
+  });
+  assert.equal(looseMatch.matchedPackaging?.id, 901);
+  assert.equal(looseMatch.effectiveCartons, 50);
+  assert.equal(looseMatch.unsetSystemPacking, false);
+  assert.deepEqual(looseMatch.stockShortage, {
+    currentCartons: 40,
+    outboundCartons: 50,
+    afterCartons: -10,
+  });
 });

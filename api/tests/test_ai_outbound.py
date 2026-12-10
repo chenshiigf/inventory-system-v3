@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from app.main import create_app
-from app.services.ai_outbound import extract_outbound_prefill_qty
+from app.services.ai_outbound import compare_quantities, extract_outbound_prefill_qty, parse_quantity_spec
 from app.services.ai_vectors import VECTOR_DIMENSION, VectorIndexManager, import_legacy_vectors
 from tests.conftest import TEST_PASSWORD, TEST_USERNAME
 
@@ -304,6 +304,7 @@ def test_visual_outbound_pipeline_review_and_live_batch_stock_out(settings_facto
         assert item1["prefill_qty"] == {
             "cartons": 2,
             "packing_qty": 48,
+            "loose_qty": None,
             "source": "delivery",
             "is_clearance": False,
             "is_split_carton": False,
@@ -317,6 +318,7 @@ def test_visual_outbound_pipeline_review_and_live_batch_stock_out(settings_facto
         assert item2["prefill_qty"] == {
             "cartons": 2,
             "packing_qty": 72,
+            "loose_qty": None,
             "source": "delivery",
             "is_clearance": True,
             "is_split_carton": False,
@@ -328,6 +330,7 @@ def test_visual_outbound_pipeline_review_and_live_batch_stock_out(settings_facto
         assert split_parsed == {
             "cartons": 11,
             "packing_qty": 24,
+            "loose_qty": None,
             "source": "delivery",
             "is_clearance": True,
             "is_split_carton": True,
@@ -395,7 +398,7 @@ def test_visual_outbound_pipeline_review_and_live_batch_stock_out(settings_facto
             json={"items": commit_items, "remark": "客户：玉天 送货单 0066402"},
         )
         assert commit_res.status_code == 200
-        assert commit_res.json() == {"movement_count": 2, "total_cartons": 4}
+        assert commit_res.json() == {"movement_count": 2, "total_cartons": 4, "total_loose_qty": 0}
         assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
         assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
 
@@ -538,7 +541,7 @@ def test_visual_outbound_order_0066506_retry_is_idempotent(settings_factory) -> 
             },
         )
         assert first.status_code == 200
-        assert first.json() == {"movement_count": 2, "total_cartons": 4}
+        assert first.json() == {"movement_count": 2, "total_cartons": 4, "total_loose_qty": 0}
         assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
         assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
         assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
@@ -559,7 +562,7 @@ def test_visual_outbound_order_0066506_retry_is_idempotent(settings_factory) -> 
             },
         )
         assert retry1.status_code == 200
-        assert retry1.json() == {"movement_count": 2, "total_cartons": 4}
+        assert retry1.json() == {"movement_count": 2, "total_cartons": 4, "total_loose_qty": 0}
         assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
         assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
         assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
@@ -575,7 +578,7 @@ def test_visual_outbound_order_0066506_retry_is_idempotent(settings_factory) -> 
             },
         )
         assert retry2.status_code == 200
-        assert retry2.json() == {"movement_count": 2, "total_cartons": 4}
+        assert retry2.json() == {"movement_count": 2, "total_cartons": 4, "total_loose_qty": 0}
         assert authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
         assert authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
         assert authed.get("/api/inventory-movements?page_size=100").json()["total"] == movements_before + 2
@@ -629,10 +632,43 @@ def test_visual_outbound_order_0066506_retry_is_idempotent(settings_factory) -> 
             },
         )
         assert retry_after_restart.status_code == 200
-        assert retry_after_restart.json() == {"movement_count": 2, "total_cartons": 4}
+        assert retry_after_restart.json() == {"movement_count": 2, "total_cartons": 4, "total_loose_qty": 0}
         assert restarted_authed.get(f"/api/products/{p1['id']}").json()["total_carton_count"] == 8
         assert restarted_authed.get(f"/api/products/{p2['id']}").json()["total_carton_count"] == 6
         assert (
             restarted_authed.get("/api/inventory-movements?page_size=100").json()["total"]
             == movements_before + 2
         )
+
+
+def test_visual_outbound_loose_qty_parsing_and_comparison() -> None:
+    parsed_pcs = parse_quantity_spec("50pcs")
+    assert parsed_pcs.is_loose is True
+    assert parsed_pcs.loose_qty == 50
+    assert parsed_pcs.unit == "pcs"
+    assert parsed_pcs.total == 50
+
+    parsed_zh = parse_quantity_spec("100个")
+    assert parsed_zh.is_loose is True
+    assert parsed_zh.loose_qty == 100
+    assert parsed_zh.unit == "pcs"
+
+    cmp_match = compare_quantities("50pcs", "50个")
+    assert cmp_match.status == "MATCH"
+    assert cmp_match.field_total == 50
+    assert cmp_match.delivery_total == 50
+
+    cmp_diff = compare_quantities("60set", "45set")
+    assert cmp_diff.status == "DIFF"
+    assert "少发 15set" in cmp_diff.primary_label
+
+    prefill = extract_outbound_prefill_qty("50pcs", "40pcs")
+    assert prefill == {
+        "cartons": None,
+        "packing_qty": None,
+        "loose_qty": 40,
+        "source": "delivery",
+        "is_clearance": False,
+        "is_split_carton": False,
+        "raw_text": "40pcs",
+    }

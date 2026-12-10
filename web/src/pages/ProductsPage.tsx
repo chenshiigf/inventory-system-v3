@@ -41,7 +41,7 @@ import {
   buildCategoryCascaderOptions,
   findCategoryPath,
 } from "@/lib/categories";
-import { formatPackagingLabel, formatPrice } from "@/lib/formatters";
+import { formatPackagingLabel, formatPrice, formatStockCount } from "@/lib/formatters";
 import {
   buildProductListHref,
   buildProductListQuery,
@@ -577,41 +577,65 @@ export default function ProductsPage() {
         ),
     },
     {
-      title: "箱数",
+      title: "库存",
       dataIndex: "total_carton_count",
       key: "total_carton_count",
-      width: 96,
+      width: 112,
       align: "center",
       render: (val: number, record) => {
-        const text = (
-          <strong
-            className={record.packagings.length > 1 ? "packaging-dashed-trigger" : undefined}
-            style={val < 0 ? { color: "#cf1322" } : undefined}
-          >
-            {val}
-          </strong>
+        const cartonPkgs = record.packagings.filter(
+          (p) => (p.stock_unit_type ?? "carton") === "carton",
         );
+        const loosePkg = record.packagings.find((p) => p.stock_unit_type === "loose");
+        const looseQty = record.loose_qty ?? loosePkg?.carton_count ?? 0;
+        const unitText = record.unit || "pcs";
+        const triggerClass = record.packagings.length > 1 ? "packaging-dashed-trigger" : undefined;
+
+        const contentNode = (
+          <div style={{ display: "inline-grid", gap: 2, justifyItems: "center" }}>
+            {(cartonPkgs.length > 0 || !loosePkg) && (
+              <strong className={triggerClass} style={val < 0 ? { color: "#cf1322" } : undefined}>
+                {val}
+              </strong>
+            )}
+            {loosePkg && (looseQty !== 0 || cartonPkgs.length === 0) && (
+              <Tag
+                color={looseQty < 0 ? "error" : "cyan"}
+                className={triggerClass}
+                style={{ marginInlineEnd: 0 }}
+              >
+                散 {looseQty} {unitText}
+              </Tag>
+            )}
+          </div>
+        );
+
         if (record.packagings.length <= 1) {
-          return text;
+          return contentNode;
         }
         return (
           <Popover
-            title="各包装库存"
+            title="各规格库存"
             trigger="hover"
             content={
               <div style={{ display: "grid", gap: 4 }}>
                 {record.packagings.map((pkg) => (
                   <div key={pkg.id}>
-                    {formatPackagingLabel(pkg.packing_qty, record.unit)} ×{" "}
+                    {formatPackagingLabel(
+                      pkg.packing_qty,
+                      record.unit,
+                      pkg.stock_unit_type ?? "carton",
+                    )}{" "}
+                    ×{" "}
                     <strong style={pkg.carton_count < 0 ? { color: "#cf1322" } : undefined}>
-                      {pkg.carton_count} 箱
+                      {formatStockCount(pkg.carton_count, pkg.stock_unit_type, record.unit)}
                     </strong>
                   </div>
                 ))}
               </div>
             }
           >
-            {text}
+            {contentNode}
           </Popover>
         );
       },
@@ -619,26 +643,39 @@ export default function ProductsPage() {
     {
       title: "装箱数",
       key: "packagings",
-      width: pageEditMode ? 118 : 92,
+      width: pageEditMode ? 118 : 96,
       align: "center",
       render: (_v, record) => {
+        const cartonPkgs = record.packagings.filter(
+          (p) => (p.stock_unit_type ?? "carton") === "carton",
+        );
         if (pageEditMode) {
           return (
             <div className="packaging-stack">
-              {record.packagings.map((pkg, index) => (
-                <Input
-                  key={pkg.id}
-                  size="small"
-                  style={{ width: "100%" }}
-                  addonBefore={record.packagings.length > 1 ? index + 1 : undefined}
-                  placeholder={record.packagings.length > 1 ? "必填" : "可空"}
-                  value={
-                    pageDrafts[record.id]?.packingQuantities?.[pkg.id] ??
-                    (pkg.packing_qty !== null ? String(pkg.packing_qty) : "")
-                  }
-                  onChange={(e) => updatePackingDraft(record.id, pkg.id, e.target.value)}
-                />
-              ))}
+              {record.packagings.map((pkg) =>
+                pkg.stock_unit_type === "loose" ? (
+                  <Tag key={pkg.id} color="cyan" style={{ marginInlineEnd: 0 }}>
+                    散件
+                  </Tag>
+                ) : (
+                  <Input
+                    key={pkg.id}
+                    size="small"
+                    style={{ width: "100%" }}
+                    addonBefore={
+                      cartonPkgs.length > 1
+                        ? cartonPkgs.findIndex((c) => c.id === pkg.id) + 1
+                        : undefined
+                    }
+                    placeholder={cartonPkgs.length > 1 ? "必填" : "可空"}
+                    value={
+                      pageDrafts[record.id]?.packingQuantities?.[pkg.id] ??
+                      (pkg.packing_qty !== null ? String(pkg.packing_qty) : "")
+                    }
+                    onChange={(e) => updatePackingDraft(record.id, pkg.id, e.target.value)}
+                  />
+                ),
+              )}
             </div>
           );
         }
@@ -646,18 +683,33 @@ export default function ProductsPage() {
           return "—";
         }
         if (record.packagings.length === 1) {
-          return record.packagings[0].packing_qty ?? "—";
+          const single = record.packagings[0];
+          if (single.stock_unit_type === "loose") {
+            return (
+              <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                散件
+              </Tag>
+            );
+          }
+          return single.packing_qty ?? "—";
         }
-        const summary = record.packagings.map((pkg) => pkg.packing_qty ?? "—").join(" / ");
+        const summary = record.packagings
+          .map((pkg) => (pkg.stock_unit_type === "loose" ? "散件" : pkg.packing_qty ?? "—"))
+          .join(" / ");
         return (
           <Popover
-            title="包装规格"
+            title="库存规格"
             trigger="hover"
             content={
               <div style={{ display: "grid", gap: 4 }}>
                 {record.packagings.map((pkg) => (
                   <div key={pkg.id}>
-                    {formatPackagingLabel(pkg.packing_qty, record.unit)} × {pkg.carton_count} 箱
+                    {formatPackagingLabel(
+                      pkg.packing_qty,
+                      record.unit,
+                      pkg.stock_unit_type ?? "carton",
+                    )}{" "}
+                    × {formatStockCount(pkg.carton_count, pkg.stock_unit_type, record.unit)}
                   </div>
                 ))}
               </div>
@@ -1082,7 +1134,10 @@ export default function ProductsPage() {
         productIds={selectedIds}
         onCancel={() => setBatchStockOutOpen(false)}
         onSuccess={async (res) => {
-          message.success(`批量出库完成：${res.movement_count} 笔，共 ${res.total_cartons} 箱`);
+          const parts: string[] = [];
+          if (res.total_cartons > 0) parts.push(`${res.total_cartons} 箱`);
+          if (res.total_loose_qty > 0) parts.push(`${res.total_loose_qty} 散件`);
+          message.success(`批量出库完成：${res.movement_count} 笔，共 ${parts.join(" + ")}`);
           setBatchStockOutOpen(false);
           setSelectedMap(new Map());
           await loadProducts();

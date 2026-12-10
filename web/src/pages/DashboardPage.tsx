@@ -32,6 +32,7 @@ function MetricCard({
   label,
   value,
   suffix,
+  hint,
   icon,
   tone,
   loading,
@@ -40,6 +41,7 @@ function MetricCard({
   label: string;
   value: number | null;
   suffix?: string;
+  hint?: string;
   icon: ReactNode;
   tone: "blue" | "green" | "orange";
   loading: boolean;
@@ -55,10 +57,15 @@ function MetricCard({
             {loading ? (
               <Skeleton active title={false} paragraph={{ rows: 1, width: 90 }} />
             ) : (
-              <span className="dashboard-metric-value">
-                {value === null ? "—" : value.toLocaleString("zh-CN")}
-                {suffix && <small>{suffix}</small>}
-              </span>
+              <>
+                <span className="dashboard-metric-value">
+                  {value === null ? "—" : value.toLocaleString("zh-CN")}
+                  {suffix && <small>{suffix}</small>}
+                </span>
+                {hint && (
+                  <span style={{ fontSize: 12, color: "#697386", marginTop: 2 }}>{hint}</span>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -108,6 +115,11 @@ function CategoryDistributionPanel({
               </span>
               <span className="dashboard-category-stock">
                 {item.carton_count.toLocaleString("zh-CN")}
+                {item.loose_qty !== 0 && (
+                  <small style={{ display: "block", fontSize: 11, color: "#08979c" }}>
+                    +{item.loose_qty.toLocaleString("zh-CN")} 散件
+                  </small>
+                )}
               </span>
               <span className="dashboard-category-share">
                 {formatShare(item.carton_count, totalCartonCount)}
@@ -226,6 +238,11 @@ function WarehouseDonutChart({
             <span>
               <strong>{item.carton_count.toLocaleString("zh-CN")}</strong> 箱 (
               {formatShare(item.carton_count, totalCartonCount)})
+              {item.loose_qty !== 0 && (
+                <span style={{ color: "#08979c", marginLeft: 4 }}>
+                  +{item.loose_qty.toLocaleString("zh-CN")} 散件
+                </span>
+              )}
             </span>
           </Link>
         ))}
@@ -292,6 +309,11 @@ export default function DashboardPage() {
           label="总库存箱数"
           value={summary?.total_carton_count ?? null}
           suffix="箱"
+          hint={
+            summary && (summary.total_loose_qty !== 0 || summary.loose_product_count > 0)
+              ? `另有 ${summary.loose_product_count} 款含散件（${summary.total_loose_qty.toLocaleString("zh-CN")} 件）`
+              : undefined
+          }
           icon={<InboxOutlined />}
           tone="green"
           loading={loading}

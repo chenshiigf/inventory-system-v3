@@ -339,7 +339,7 @@ def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> Non
         assert authed.get(f"/api/products/{p2_id}").json()["total_carton_count"] == 5
         c4 = authed.post("/api/ai/actions/confirm", json={"action_token": card4["action_token"]})
         assert c4.status_code == 200
-        assert c4.json()["result"] == {"movement_count": 2, "total_cartons": 5}
+        assert c4.json()["result"] == {"movement_count": 2, "total_cartons": 5, "total_loose_qty": 0}
         assert authed.get(f"/api/products/{p2_id}").json()["total_carton_count"] == 2
 
         # 5. create_product
@@ -508,7 +508,7 @@ def test_ai_proposal_validation_feedback_and_upstream_errors(settings_factory) -
         res1 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "出库"}]})
         assert res1.status_code == 200
         assert res1.json()["pending_actions"] == []
-        assert "多个包装规格" in seen_tool_errors[-1]
+        assert "多个库存规格" in seen_tool_errors[-1]
 
         # Non-existent product_code rejected clearly
         mode["current"] = ("propose_stock_out", {"product_code": "999999", "quantity": 1})
@@ -544,3 +544,95 @@ def test_ai_proposal_validation_feedback_and_upstream_errors(settings_factory) -
         res4 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "鉴权失败"}]})
         assert res4.status_code == 502
         assert "sk-secret-test-key" not in res4.text
+
+
+def test_ai_loose_stock_proposals_and_confirm(settings_factory) -> None:
+    queued_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        if payload["messages"][-1]["role"] == "user":
+            tool_name, args = queued_calls.pop(0)
+            return _tool_response(
+                [
+                    {
+                        "id": "call_loose",
+                        "type": "function",
+                        "function": {"name": tool_name, "arguments": json.dumps(args)},
+                    }
+                ]
+            )
+        return _text_response("已生成散件操作卡片。")
+
+    app = _build_ai_app(settings_factory, handler=handler)
+    with _login_client(app) as authed:
+        seed = _seed_catalog(authed)
+        wh1_id = seed["wh1"]["id"]
+        child_id = seed["child_cat2"]["id"]
+
+        # 1. Create loose product
+        queued_calls.append(
+            (
+                "propose_create_product",
+                {
+                    "category_id": child_id,
+                    "warehouse_id": wh1_id,
+                    "unit": "pcs",
+                    "stock_unit_type": "loose",
+                    "remark": "散件款",
+                },
+            )
+        )
+        r1 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "建散件款"}]})
+        c1 = authed.post("/api/ai/actions/confirm", json={"action_token": r1.json()["pending_actions"][0]["action_token"]})
+        assert c1.status_code == 200
+        p_id = c1.json()["result"]["product_id"]
+        p_code = c1.json()["result"]["product_code"]
+
+        # 2. Loose stock in
+        queued_calls.append(("propose_stock_in", {"product_code": p_code, "stock_unit_type": "loose", "quantity": 50}))
+        r2 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "散件入库"}]})
+        card2 = r2.json()["pending_actions"][0]
+        assert "50 pcs" in " ".join(card2["summary_lines"])
+        c2 = authed.post("/api/ai/actions/confirm", json={"action_token": card2["action_token"]})
+        assert c2.status_code == 200
+        assert authed.get(f"/api/products/{p_id}").json()["loose_qty"] == 50
+
+        # 3. Loose stock out
+        queued_calls.append(("propose_stock_out", {"product_code": p_code, "stock_unit_type": "loose", "quantity": 20}))
+        r3 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "散件出库"}]})
+        c3 = authed.post("/api/ai/actions/confirm", json={"action_token": r3.json()["pending_actions"][0]["action_token"]})
+        assert c3.status_code == 200
+        assert authed.get(f"/api/products/{p_id}").json()["loose_qty"] == 30
+
+        # 4. Loose stock adjust
+        queued_calls.append(
+            (
+                "propose_stock_adjust",
+                {
+                    "product_code": p_code,
+                    "stock_unit_type": "loose",
+                    "actual_carton_count": 45,
+                    "remark": "散件复盘",
+                },
+            )
+        )
+        r4 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "散件盘点"}]})
+        c4 = authed.post("/api/ai/actions/confirm", json={"action_token": r4.json()["pending_actions"][0]["action_token"]})
+        assert c4.status_code == 200
+        assert authed.get(f"/api/products/{p_id}").json()["loose_qty"] == 45
+
+        # 5. Batch stock out with loose item
+        queued_calls.append(
+            (
+                "propose_batch_stock_out",
+                {
+                    "items": [{"product_code": p_code, "stock_unit_type": "loose", "quantity": 10}],
+                    "remark": "批量散件",
+                },
+            )
+        )
+        r5 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "批量散件出库"}]})
+        c5 = authed.post("/api/ai/actions/confirm", json={"action_token": r5.json()["pending_actions"][0]["action_token"]})
+        assert c5.status_code == 200
+        assert c5.json()["result"] == {"movement_count": 1, "total_cartons": 0, "total_loose_qty": 10}
+        assert authed.get(f"/api/products/{p_id}").json()["loose_qty"] == 35

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,7 +25,24 @@ def list_warehouse_summaries(db: Session) -> list[WarehouseSummaryRead]:
             Warehouse.name,
             Warehouse.sort_order,
             func.count(func.distinct(Product.id)).label("product_count"),
-            func.coalesce(func.sum(ProductPackaging.carton_count), 0).label("carton_count"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (ProductPackaging.stock_unit_type == "carton", ProductPackaging.carton_count),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("carton_count"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (ProductPackaging.stock_unit_type == "loose", ProductPackaging.carton_count),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("loose_qty"),
         )
         .outerjoin(Product, Product.warehouse_id == Warehouse.id)
         .outerjoin(ProductPackaging, ProductPackaging.product_id == Product.id)
@@ -40,6 +57,7 @@ def list_warehouse_summaries(db: Session) -> list[WarehouseSummaryRead]:
             sort_order=row.sort_order,
             product_count=row.product_count,
             carton_count=row.carton_count,
+            loose_qty=row.loose_qty,
         )
         for row in rows
     ]

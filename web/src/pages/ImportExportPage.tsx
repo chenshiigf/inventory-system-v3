@@ -31,7 +31,7 @@ import { useNavigate } from "react-router-dom";
 import * as api from "@/api/inventory";
 import StockRangeFilter from "@/components/products/StockRangeFilter";
 import { buildCategoryCascaderOptions, findCategoryPath } from "@/lib/categories";
-import { formatPackagingLabel, formatPrice } from "@/lib/formatters";
+import { formatPackagingLabel, formatPrice, formatStockCount } from "@/lib/formatters";
 import type {
   CategoryTreeNode,
   DataExportSummary,
@@ -363,17 +363,31 @@ export default function ImportExportPage() {
       render: (value: string) => value || "—",
     },
     {
-      title: "包装规格与期初箱数",
+      title: "包装规格与期初库存",
       key: "packagings",
-      width: 220,
+      width: 240,
       render: (_value, record) =>
         record.packagings.length === 0 ? (
           "—"
         ) : (
           <Space size={[4, 4]} wrap>
             {record.packagings.map((pkg, idx) => (
-              <Tag key={idx} color={pkg.carton_count > 0 ? "blue" : "default"}>
-                {formatPackagingLabel(pkg.packing_qty, record.unit)} · 期初 {pkg.carton_count} 箱
+              <Tag
+                key={idx}
+                color={
+                  pkg.stock_unit_type === "loose"
+                    ? "cyan"
+                    : pkg.carton_count > 0
+                      ? "blue"
+                      : "default"
+                }
+              >
+                {formatPackagingLabel(
+                  pkg.packing_qty,
+                  record.unit,
+                  pkg.stock_unit_type ?? "carton",
+                )}{" "}
+                · 期初 {formatStockCount(pkg.carton_count, pkg.stock_unit_type, record.unit)}
               </Tag>
             ))}
           </Space>
@@ -515,9 +529,13 @@ export default function ImportExportPage() {
               commitResult.last_product_code ?? "—"
             }；包装规格 ${commitResult.packaging_count} 条，图片 ${
               commitResult.image_count
-            } 张，期初入库流水 ${commitResult.initial_movement_count} 条（共 ${
+            } 张，期初入库流水 ${commitResult.initial_movement_count} 条（整箱 ${
               commitResult.total_initial_cartons
-            } 箱）。`}
+            } 箱${
+              commitResult.total_initial_loose_qty > 0
+                ? ` + 散件 ${commitResult.total_initial_loose_qty} 件`
+                : ""
+            }）。`}
             extra={[
               <Button
                 key="products"
@@ -579,7 +597,14 @@ export default function ImportExportPage() {
               />
               <Statistic title="包装规格数" value={preview.summary.packaging_count} />
               <Statistic title="关联图片数" value={preview.summary.image_count} />
-              <Statistic title="期初入库总箱数" value={preview.summary.total_initial_cartons} />
+              <Statistic title="期初入库整箱" value={preview.summary.total_initial_cartons} suffix="箱" />
+              {preview.summary.total_initial_loose_qty > 0 && (
+                <Statistic
+                  title="期初入库散件"
+                  value={preview.summary.total_initial_loose_qty}
+                  suffix="件"
+                />
+              )}
             </div>
 
             {preview.errors.length > 0 && (
@@ -731,7 +756,10 @@ export default function ImportExportPage() {
           >
             <Statistic title="命中商品数" value={exportSummary?.product_count ?? 0} suffix="款" />
             <Statistic title="包装规格数" value={exportSummary?.packaging_count ?? 0} suffix="条" />
-            <Statistic title="当前总库存" value={exportSummary?.total_carton_count ?? 0} suffix="箱" />
+            <Statistic title="整箱库存" value={exportSummary?.total_carton_count ?? 0} suffix="箱" />
+            {(exportSummary?.total_loose_qty ?? 0) !== 0 && (
+              <Statistic title="散件库存" value={exportSummary?.total_loose_qty ?? 0} suffix="件" />
+            )}
             <Statistic title="包含主图" value={exportSummary?.image_count ?? 0} suffix="张" />
             <Statistic
               title="图片约占体积"

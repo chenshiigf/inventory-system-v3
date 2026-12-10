@@ -72,18 +72,21 @@ def test_dashboard_summary_counts_and_distributions(auth_client: TestClient) -> 
     summary = auth_client.get("/api/dashboard/summary").json()
     assert summary["active_product_count"] == 2
     assert summary["total_carton_count"] == 8
+    assert summary["total_loose_qty"] == 0
     assert summary["zero_stock_product_count"] == 1
+    assert summary["loose_product_count"] == 0
     assert summary["category_distribution"] == [
         {
             "category_id": root["id"],
             "category_name": "家居",
             "product_count": 2,
             "carton_count": 8,
+            "loose_qty": 0,
         }
     ]
     assert summary["warehouse_distribution"] == [
-        {"warehouse_id": wh1["id"], "warehouse_name": "A仓", "carton_count": 8},
-        {"warehouse_id": wh2["id"], "warehouse_name": "B仓", "carton_count": 0},
+        {"warehouse_id": wh1["id"], "warehouse_name": "A仓", "carton_count": 8, "loose_qty": 0},
+        {"warehouse_id": wh2["id"], "warehouse_name": "B仓", "carton_count": 0, "loose_qty": 0},
     ]
 
 
@@ -180,3 +183,100 @@ def test_domestic_and_overseas_quote_export(settings_factory) -> None:
             expected_pixels=(800, 600),
             expected_display=(96, 72),
         )
+
+
+def test_dashboard_and_quote_export_with_loose_stock(auth_client: TestClient) -> None:
+    wh = auth_client.post("/api/warehouses", json={"name": "散件仓"}).json()
+    root = auth_client.post("/api/categories", json={"name": "花器"}).json()
+    child = auth_client.post("/api/categories", json={"name": "散件花瓶", "parent_id": root["id"]}).json()
+
+    # Pure loose product + mixed carton+loose product + zero-stock product
+    p_loose = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "unit": "pcs",
+            "price": "5.00",
+            "packagings": [{"stock_unit_type": "loose", "packing_qty": None}],
+        },
+    ).json()
+    p_mixed = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "unit": "pcs",
+            "price": "10.00",
+            "packagings": [{"stock_unit_type": "carton", "packing_qty": 24}],
+        },
+    ).json()
+    p_zero = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "packagings": [{"stock_unit_type": "loose", "packing_qty": None}],
+        },
+    ).json()
+    assert p_zero["loose_qty"] == 0
+
+    auth_client.post(
+        f"/api/products/{p_loose['id']}/stock/in",
+        json={"stock_unit_type": "loose", "quantity": 120},
+    )
+    auth_client.post(
+        f"/api/products/{p_mixed['id']}/stock/in",
+        json={"product_packaging_id": p_mixed["packagings"][0]["id"], "quantity": 3},
+    )
+    auth_client.post(
+        f"/api/products/{p_mixed['id']}/stock/in",
+        json={"stock_unit_type": "loose", "quantity": 15},
+    )
+
+    # Dashboard keeps carton totals & loose totals strictly separate
+    summary = auth_client.get("/api/dashboard/summary").json()
+    assert summary["active_product_count"] == 3
+    assert summary["total_carton_count"] == 3
+    assert summary["total_loose_qty"] == 135
+    assert summary["zero_stock_product_count"] == 1
+    assert summary["loose_product_count"] == 2
+    assert summary["category_distribution"][0]["carton_count"] == 3
+    assert summary["category_distribution"][0]["loose_qty"] == 135
+    assert summary["warehouse_distribution"][0]["carton_count"] == 3
+    assert summary["warehouse_distribution"][0]["loose_qty"] == 135
+
+    # Product list filters match dashboard counts
+    assert auth_client.get("/api/products?stock_min=0&stock_max=0").json()["total"] == 1
+    assert auth_client.get("/api/products?stock_min=1").json()["total"] == 2
+
+    # Domestic quote export (Option A) with loose rows
+    dom_res = auth_client.post(
+        "/api/products/batch/export-quote",
+        json={"product_ids": [p_loose["id"], p_mixed["id"]], "template": "domestic"},
+    )
+    assert dom_res.status_code == 200
+    dom_ws = load_workbook(BytesIO(dom_res.content))["报价单"]
+    assert dom_ws["H4"].value == "当前库存"
+    assert dom_ws["E5"].value == "散件"
+    assert dom_ws["H5"].value == "120 pcs"
+    assert dom_ws["E6"].value == 24
+    assert dom_ws["H6"].value == "3 箱"
+    assert dom_ws["E7"].value == "散件"
+    assert dom_ws["H7"].value == "15 pcs"
+
+    # Overseas quote export (Option A) with loose rows
+    ovs_res = auth_client.post(
+        "/api/products/batch/export-quote",
+        json={"product_ids": [p_loose["id"], p_mixed["id"]], "template": "overseas"},
+    )
+    assert ovs_res.status_code == 200
+    ovs_ws = load_workbook(BytesIO(ovs_res.content))["Quotation"]
+    assert ovs_ws["H5"].value == "Stock"
+    assert ovs_ws["I5"].value == "Order"
+    assert ovs_ws["E6"].value == "Loose"
+    assert ovs_ws["H6"].value == 120
+    assert ovs_ws["J6"].value == '=IF(IFERROR(AND(I6<>"",IF(ISNUMBER(I6),OR(I6<0,I6<>INT(I6)),TRUE)),TRUE),"Check order",IF(I6="","",I6))'
+    assert ovs_ws["E7"].value == 24
+    assert ovs_ws["E8"].value == "Loose"
+    assert 'SUMIF(E6:E8,"<>Loose",I6:I8)' in ovs_ws["K10"].value

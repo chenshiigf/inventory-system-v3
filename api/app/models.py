@@ -148,7 +148,19 @@ class Product(Base):
 
     @property
     def total_carton_count(self) -> int:
-        return sum(packaging.carton_count for packaging in self.packagings)
+        return sum(
+            packaging.carton_count
+            for packaging in self.packagings
+            if packaging.stock_unit_type == "carton"
+        )
+
+    @property
+    def loose_qty(self) -> int:
+        return sum(
+            packaging.carton_count
+            for packaging in self.packagings
+            if packaging.stock_unit_type == "loose"
+        )
 
     @property
     def category_name(self) -> str | None:
@@ -163,6 +175,14 @@ class ProductPackaging(Base):
     __tablename__ = "product_packagings"
     __table_args__ = (
         CheckConstraint(
+            "stock_unit_type IN ('carton', 'loose')",
+            name="ck_product_packagings_stock_unit_type_valid",
+        ),
+        CheckConstraint(
+            "stock_unit_type = 'carton' OR packing_qty IS NULL",
+            name="ck_product_packagings_loose_packing_qty_null",
+        ),
+        CheckConstraint(
             "packing_qty IS NULL OR packing_qty > 0",
             name="ck_product_packagings_packing_qty_positive",
         ),
@@ -174,6 +194,12 @@ class ProductPackaging(Base):
             "product_id",
             "packing_qty",
             name="uq_product_packagings_product_packing_qty",
+        ),
+        Index(
+            "uq_product_packagings_product_loose",
+            "product_id",
+            unique=True,
+            sqlite_where=text("stock_unit_type = 'loose'"),
         ),
         # Deleted packaging IDs must never be reused by future rows.
         {"sqlite_autoincrement": True},
@@ -189,7 +215,11 @@ class ProductPackaging(Base):
         nullable=False,
         index=True,
     )
+    stock_unit_type: Mapped[str] = mapped_column(
+        String(6), nullable=False, default="carton", server_default="carton"
+    )
     packing_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Stores box count when stock_unit_type == 'carton', or loose pcs/set count when 'loose'.
     carton_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
@@ -210,6 +240,10 @@ class InventoryMovement(Base):
         CheckConstraint(
             "movement_type IN ('IN', 'OUT', 'ADJUST')",
             name="ck_inventory_movements_type_valid",
+        ),
+        CheckConstraint(
+            "stock_unit_type_snapshot IN ('carton', 'loose')",
+            name="ck_inventory_movements_stock_unit_type_valid",
         ),
         CheckConstraint("quantity > 0", name="ck_inventory_movements_quantity_positive"),
         Index(
@@ -245,6 +279,9 @@ class InventoryMovement(Base):
     before_carton_count: Mapped[int] = mapped_column(Integer, nullable=False)
     after_carton_count: Mapped[int] = mapped_column(Integer, nullable=False)
     packing_qty_snapshot: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    stock_unit_type_snapshot: Mapped[str] = mapped_column(
+        String(6), nullable=False, default="carton", server_default="carton"
+    )
     unit_snapshot: Mapped[str | None] = mapped_column(String(3), nullable=True)
     remark: Mapped[str | None] = mapped_column(Text, nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -283,8 +320,16 @@ class BatchOutboundCommit(Base):
             name="ck_batch_outbound_commits_movement_count_positive",
         ),
         CheckConstraint(
-            "total_cartons >= 1",
-            name="ck_batch_outbound_commits_total_cartons_positive",
+            "total_cartons >= 0",
+            name="ck_batch_outbound_commits_total_cartons_nonnegative",
+        ),
+        CheckConstraint(
+            "total_loose_qty >= 0",
+            name="ck_batch_outbound_commits_total_loose_nonnegative",
+        ),
+        CheckConstraint(
+            "total_cartons + total_loose_qty >= 1",
+            name="ck_batch_outbound_commits_total_qty_positive",
         ),
     )
 
@@ -293,6 +338,9 @@ class BatchOutboundCommit(Base):
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     movement_count: Mapped[int] = mapped_column(Integer, nullable=False)
     total_cartons: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_loose_qty: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(), nullable=False, default=utc_now, index=True
     )

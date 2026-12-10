@@ -1,4 +1,5 @@
 export type ProductUnit = "pcs" | "set";
+export type StockUnitType = "carton" | "loose";
 export type ProductStatus = "active" | "inactive" | "all";
 export type MovementType = "IN" | "OUT" | "ADJUST";
 
@@ -12,18 +13,22 @@ export interface DashboardCategoryDistribution {
   category_name: string;
   product_count: number;
   carton_count: number;
+  loose_qty: number;
 }
 
 export interface DashboardWarehouseDistribution {
   warehouse_id: number;
   warehouse_name: string;
   carton_count: number;
+  loose_qty: number;
 }
 
 export interface DashboardSummary {
   active_product_count: number;
   total_carton_count: number;
+  total_loose_qty: number;
   zero_stock_product_count: number;
+  loose_product_count: number;
   category_distribution: DashboardCategoryDistribution[];
   warehouse_distribution: DashboardWarehouseDistribution[];
 }
@@ -40,6 +45,7 @@ export interface WarehouseSummary {
   sort_order: number;
   product_count: number;
   carton_count: number;
+  loose_qty: number;
 }
 
 export interface CategoryTreeNode {
@@ -66,6 +72,7 @@ export interface ProductImageUpload {
 
 export interface ProductPackaging {
   id: number;
+  stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
   sort_order: number;
@@ -85,6 +92,7 @@ export interface Product {
   remark: string | null;
   packagings: ProductPackaging[];
   total_carton_count: number;
+  loose_qty?: number;
   created_at: string;
   updated_at: string;
 }
@@ -107,7 +115,7 @@ export interface ProductCreatePayload {
   original_product_code?: string | null;
   image_path?: string | null;
   size?: string;
-  packagings: Array<{ packing_qty: number | null; carton_count: 0 }>;
+  packagings: Array<{ stock_unit_type?: StockUnitType; packing_qty: number | null; carton_count: 0 }>;
   unit?: ProductUnit | null;
   price?: string | number | null;
   remark?: string | null;
@@ -119,7 +127,7 @@ export interface ProductUpdatePayload {
   original_product_code?: string | null;
   image_path?: string | null;
   size?: string;
-  packagings?: Array<{ id?: number | null; packing_qty: number | null }>;
+  packagings?: Array<{ id?: number | null; stock_unit_type?: StockUnitType; packing_qty: number | null }>;
   unit?: ProductUnit | null;
   price?: string | number | null;
   remark?: string | null;
@@ -162,6 +170,7 @@ export interface ProductQuoteExportPayload {
 
 export interface BatchStockOutPackaging {
   id: number;
+  stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
   sort_order: number;
@@ -199,10 +208,12 @@ export interface BatchStockOutCommitRequest {
 export interface BatchStockOutCommitResult {
   movement_count: number;
   total_cartons: number;
+  total_loose_qty: number;
 }
 
 export interface StockMovementCreatePayload {
   product_packaging_id?: number | null;
+  stock_unit_type?: StockUnitType | null;
   packing_qty?: number | null;
   quantity: number;
   remark?: string | null;
@@ -228,6 +239,7 @@ export interface InventoryMovement {
   before_carton_count: number;
   after_carton_count: number;
   packing_qty_snapshot: number | null;
+  stock_unit_type_snapshot?: StockUnitType;
   unit_snapshot: string | null;
   remark: string | null;
   created_at: string;
@@ -247,6 +259,7 @@ export interface DataImportIssue {
 }
 
 export interface DataImportPreviewPackaging {
+  stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
 }
@@ -274,6 +287,7 @@ export interface DataImportPreviewSummary {
   packaging_count: number;
   image_count: number;
   total_initial_cartons: number;
+  total_initial_loose_qty: number;
   warning_count: number;
 }
 
@@ -293,6 +307,7 @@ export interface DataImportCommitResult {
   image_count: number;
   initial_movement_count: number;
   total_initial_cartons: number;
+  total_initial_loose_qty: number;
   first_product_code: string | null;
   last_product_code: string | null;
   created_product_codes: string[];
@@ -303,6 +318,7 @@ export interface DataExportSummary {
   packaging_count: number;
   image_count: number;
   total_carton_count: number;
+  total_loose_qty: number;
   estimated_image_bytes: number;
 }
 
