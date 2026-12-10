@@ -4,7 +4,12 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import { buildCategoryCascaderOptions, findCategoryPath } from "@/lib/categories";
-import { formatStockCount, formatStockUnit } from "@/lib/formatters";
+import {
+  formatCartonCbm,
+  formatDimensionValue,
+  formatStockCount,
+  formatStockUnit,
+} from "@/lib/formatters";
 import type {
   CategoryTreeNode,
   Product,
@@ -18,8 +23,13 @@ interface PackagingDraft {
   id: number | null;
   stockUnitType: StockUnitType;
   packingQty: string;
+  cartonLength: string;
+  cartonWidth: string;
+  cartonHeight: string;
   cartonCount: number;
 }
+
+const DIMENSION_PATTERN = /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/;
 
 interface ProductEditorModalProps {
   open: boolean;
@@ -87,9 +97,23 @@ export default function ProductEditorModal({
               id: p.id,
               stockUnitType: p.stock_unit_type ?? "carton",
               packingQty: p.packing_qty !== null ? String(p.packing_qty) : "",
+              cartonLength: formatDimensionValue(p.carton_length_cm),
+              cartonWidth: formatDimensionValue(p.carton_width_cm),
+              cartonHeight: formatDimensionValue(p.carton_height_cm),
               cartonCount: p.carton_count,
             }))
-          : [{ key: newRowKey(), id: null, stockUnitType: "carton", packingQty: "", cartonCount: 0 }],
+          : [
+              {
+                key: newRowKey(),
+                id: null,
+                stockUnitType: "carton",
+                packingQty: "",
+                cartonLength: "",
+                cartonWidth: "",
+                cartonHeight: "",
+                cartonCount: 0,
+              },
+            ],
       );
     } else {
       setWarehouseId(warehouses.length === 1 ? warehouses[0].id : undefined);
@@ -100,7 +124,18 @@ export default function ProductEditorModal({
       setUnit(undefined);
       setPrice("");
       setRemark("");
-      setPackagings([{ key: newRowKey(), id: null, stockUnitType: "carton", packingQty: "", cartonCount: 0 }]);
+      setPackagings([
+        {
+          key: newRowKey(),
+          id: null,
+          stockUnitType: "carton",
+          packingQty: "",
+          cartonLength: "",
+          cartonWidth: "",
+          cartonHeight: "",
+          cartonCount: 0,
+        },
+      ]);
     }
   }, [open, product, warehouses, categoryTree]);
 
@@ -153,6 +188,9 @@ export default function ProductEditorModal({
       id?: number | null;
       stock_unit_type: StockUnitType;
       packing_qty: number | null;
+      carton_length_cm: string | null;
+      carton_width_cm: string | null;
+      carton_height_cm: string | null;
     }> = [];
     const seenQuantities = new Set<number>();
     const cartonRows = packagings.filter((row) => row.stockUnitType === "carton");
@@ -168,9 +206,32 @@ export default function ProductEditorModal({
           id: packagings[i].id,
           stock_unit_type: "loose",
           packing_qty: null,
+          carton_length_cm: null,
+          carton_width_cm: null,
+          carton_height_cm: null,
         });
         continue;
       }
+
+      const lStr = packagings[i].cartonLength.trim();
+      const wStr = packagings[i].cartonWidth.trim();
+      const hStr = packagings[i].cartonHeight.trim();
+      const rawDims = [lStr, wStr, hStr];
+      const nonEmptyDims = rawDims.filter(Boolean).length;
+      if (nonEmptyDims > 0 && nonEmptyDims < 3) {
+        setError(`第 ${i + 1} 行外箱长、宽、高需同时填写或同时留空。`);
+        return;
+      }
+      for (const dimVal of rawDims) {
+        if (
+          dimVal &&
+          (!DIMENSION_PATTERN.test(dimVal) || Number(dimVal) <= 0 || Number(dimVal) >= 1_000_000)
+        ) {
+          setError(`第 ${i + 1} 行外箱尺寸须为大于 0 的数字（最多两位小数）。`);
+          return;
+        }
+      }
+
       const raw = packagings[i].packingQty.trim();
       if (!raw) {
         if (cartonRows.length > 1) {
@@ -181,6 +242,9 @@ export default function ProductEditorModal({
           id: packagings[i].id,
           stock_unit_type: "carton",
           packing_qty: null,
+          carton_length_cm: lStr || null,
+          carton_width_cm: wStr || null,
+          carton_height_cm: hStr || null,
         });
         continue;
       }
@@ -198,6 +262,9 @@ export default function ProductEditorModal({
         id: packagings[i].id,
         stock_unit_type: "carton",
         packing_qty: qty,
+        carton_length_cm: lStr || null,
+        carton_width_cm: wStr || null,
+        carton_height_cm: hStr || null,
       });
     }
 
@@ -216,8 +283,21 @@ export default function ProductEditorModal({
           remark: remark.trim() || null,
           packagings: parsedPackagings.map((p) =>
             p.id !== null && p.id !== undefined
-              ? { id: p.id, stock_unit_type: p.stock_unit_type, packing_qty: p.packing_qty }
-              : { stock_unit_type: p.stock_unit_type, packing_qty: p.packing_qty },
+              ? {
+                  id: p.id,
+                  stock_unit_type: p.stock_unit_type,
+                  packing_qty: p.packing_qty,
+                  carton_length_cm: p.carton_length_cm,
+                  carton_width_cm: p.carton_width_cm,
+                  carton_height_cm: p.carton_height_cm,
+                }
+              : {
+                  stock_unit_type: p.stock_unit_type,
+                  packing_qty: p.packing_qty,
+                  carton_length_cm: p.carton_length_cm,
+                  carton_width_cm: p.carton_width_cm,
+                  carton_height_cm: p.carton_height_cm,
+                },
           ),
         });
       } else {
@@ -234,6 +314,9 @@ export default function ProductEditorModal({
             stock_unit_type: p.stock_unit_type,
             packing_qty: p.packing_qty,
             carton_count: 0,
+            carton_length_cm: p.carton_length_cm,
+            carton_width_cm: p.carton_width_cm,
+            carton_height_cm: p.carton_height_cm,
           })),
         });
       }
@@ -249,7 +332,7 @@ export default function ProductEditorModal({
     <Modal
       title={isEdit ? `编辑商品 · ${product?.product_code ?? `#${product?.id}`}` : "新增商品"}
       open={open}
-      width={680}
+      width={760}
       okText={isEdit ? "保存修改" : "创建商品"}
       cancelText="取消"
       confirmLoading={submitting}
@@ -384,7 +467,16 @@ export default function ProductEditorModal({
                 onClick={() =>
                   setPackagings((prev) => [
                     ...prev,
-                    { key: newRowKey(), id: null, stockUnitType: "carton", packingQty: "", cartonCount: 0 },
+                    {
+                      key: newRowKey(),
+                      id: null,
+                      stockUnitType: "carton",
+                      packingQty: "",
+                      cartonLength: "",
+                      cartonWidth: "",
+                      cartonHeight: "",
+                      cartonCount: 0,
+                    },
                   ])
                 }
               >
@@ -397,7 +489,16 @@ export default function ProductEditorModal({
                   onClick={() =>
                     setPackagings((prev) => [
                       ...prev,
-                      { key: newRowKey(), id: null, stockUnitType: "loose", packingQty: "", cartonCount: 0 },
+                      {
+                        key: newRowKey(),
+                        id: null,
+                        stockUnitType: "loose",
+                        packingQty: "",
+                        cartonLength: "",
+                        cartonWidth: "",
+                        cartonHeight: "",
+                        cartonCount: 0,
+                      },
                     ])
                   }
                 >
@@ -420,78 +521,161 @@ export default function ProductEditorModal({
                   (p) => p.key !== row.key && p.stockUnitType === "loose",
                 );
 
+                const previewCbm =
+                  row.stockUnitType === "carton"
+                    ? formatCartonCbm({
+                        carton_length_cm: row.cartonLength,
+                        carton_width_cm: row.cartonWidth,
+                        carton_height_cm: row.cartonHeight,
+                      })
+                    : null;
+
                 return (
                   <div
                     key={row.key}
-                    style={{ display: "flex", alignItems: "center", gap: 8 }}
+                    style={{
+                      display: "grid",
+                      gap: 6,
+                      padding: 8,
+                      border: "1px solid #eaedf1",
+                      borderRadius: 6,
+                      background: "#fafbfc",
+                    }}
                   >
-                    <span style={{ width: 52, color: "#697386", fontSize: 12 }}>
-                      规格 {index + 1}
-                    </span>
-                    <Select
-                      style={{ width: 88 }}
-                      value={row.stockUnitType}
-                      disabled={row.cartonCount !== 0}
-                      options={[
-                        { value: "carton", label: "整箱" },
-                        { value: "loose", label: "散件", disabled: anotherHasLoose },
-                      ]}
-                      onChange={(nextType: StockUnitType) => {
-                        setPackagings((prev) =>
-                          prev.map((item) =>
-                            item.key === row.key
-                              ? {
-                                  ...item,
-                                  stockUnitType: nextType,
-                                  packingQty: nextType === "loose" ? "" : item.packingQty,
-                                }
-                              : item,
-                          ),
-                        );
-                      }}
-                    />
-                    {row.stockUnitType === "loose" ? (
-                      <Input
-                        style={{ flex: 1 }}
-                        disabled
-                        value={`散件库存（按 ${formatStockUnit("loose", unit)} 计数，无装箱数）`}
-                      />
-                    ) : (
-                      <Input
-                        style={{ flex: 1 }}
-                        placeholder={
-                          cartonRowCount > 1
-                            ? "每箱装箱数（必填正整数）"
-                            : "每箱装箱数（单整箱可留空）"
-                        }
-                        value={row.packingQty}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span style={{ width: 52, color: "#697386", fontSize: 12 }}>
+                        规格 {index + 1}
+                      </span>
+                      <Select
+                        style={{ width: 88 }}
+                        value={row.stockUnitType}
+                        disabled={row.cartonCount !== 0}
+                        options={[
+                          { value: "carton", label: "整箱" },
+                          { value: "loose", label: "散件", disabled: anotherHasLoose },
+                        ]}
+                        onChange={(nextType: StockUnitType) => {
                           setPackagings((prev) =>
                             prev.map((item) =>
-                              item.key === row.key ? { ...item, packingQty: val } : item,
+                              item.key === row.key
+                                ? {
+                                    ...item,
+                                    stockUnitType: nextType,
+                                    packingQty: nextType === "loose" ? "" : item.packingQty,
+                                    cartonLength: nextType === "loose" ? "" : item.cartonLength,
+                                    cartonWidth: nextType === "loose" ? "" : item.cartonWidth,
+                                    cartonHeight: nextType === "loose" ? "" : item.cartonHeight,
+                                  }
+                                : item,
                             ),
                           );
                         }}
                       />
-                    )}
-                    {isEdit && (
-                      <Tag style={{ margin: 0, minWidth: 88, textAlign: "center" }}>
-                        当前 {formatStockCount(row.cartonCount, row.stockUnitType, unit)}
-                      </Tag>
-                    )}
-                    {packagings.length > 1 && (
-                      <Tooltip title={cannotDeleteReason ?? "删除此规格"}>
-                        <Button
-                          size="small"
-                          danger
-                          icon={<DeleteOutlined />}
-                          disabled={cannotDeleteReason !== null}
-                          onClick={() =>
-                            setPackagings((prev) => prev.filter((item) => item.key !== row.key))
-                          }
+                      {row.stockUnitType === "loose" ? (
+                        <Input
+                          style={{ flex: 1 }}
+                          disabled
+                          value={`散件库存（按 ${formatStockUnit("loose", unit)} 计数，无装箱数）`}
                         />
-                      </Tooltip>
+                      ) : (
+                        <Input
+                          style={{ flex: 1 }}
+                          placeholder={
+                            cartonRowCount > 1
+                              ? "每箱装箱数（必填正整数）"
+                              : "每箱装箱数（单整箱可留空）"
+                          }
+                          value={row.packingQty}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPackagings((prev) =>
+                              prev.map((item) =>
+                                item.key === row.key ? { ...item, packingQty: val } : item,
+                              ),
+                            );
+                          }}
+                        />
+                      )}
+                      {isEdit && (
+                        <Tag style={{ margin: 0, minWidth: 88, textAlign: "center" }}>
+                          当前 {formatStockCount(row.cartonCount, row.stockUnitType, unit)}
+                        </Tag>
+                      )}
+                      {packagings.length > 1 && (
+                        <Tooltip title={cannotDeleteReason ?? "删除此规格"}>
+                          <Button
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined />}
+                            disabled={cannotDeleteReason !== null}
+                            onClick={() =>
+                              setPackagings((prev) => prev.filter((item) => item.key !== row.key))
+                            }
+                          />
+                        </Tooltip>
+                      )}
+                    </div>
+                    {row.stockUnitType === "carton" && (
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          paddingLeft: 60,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span style={{ color: "#697386", fontSize: 12 }}>外箱尺寸 (cm)</span>
+                        <Input
+                          size="small"
+                          style={{ width: 82 }}
+                          placeholder="长"
+                          value={row.cartonLength}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPackagings((prev) =>
+                              prev.map((item) =>
+                                item.key === row.key ? { ...item, cartonLength: val } : item,
+                              ),
+                            );
+                          }}
+                        />
+                        <span style={{ color: "#8c95a6" }}>×</span>
+                        <Input
+                          size="small"
+                          style={{ width: 82 }}
+                          placeholder="宽"
+                          value={row.cartonWidth}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPackagings((prev) =>
+                              prev.map((item) =>
+                                item.key === row.key ? { ...item, cartonWidth: val } : item,
+                              ),
+                            );
+                          }}
+                        />
+                        <span style={{ color: "#8c95a6" }}>×</span>
+                        <Input
+                          size="small"
+                          style={{ width: 82 }}
+                          placeholder="高"
+                          value={row.cartonHeight}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPackagings((prev) =>
+                              prev.map((item) =>
+                                item.key === row.key ? { ...item, cartonHeight: val } : item,
+                              ),
+                            );
+                          }}
+                        />
+                        {previewCbm && (
+                          <span style={{ color: "#697386", fontSize: 12 }}>
+                            单箱体积 {previewCbm}
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                 );

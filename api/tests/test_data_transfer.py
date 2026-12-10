@@ -548,6 +548,116 @@ def test_zip_import_and_export_with_loose_stock(auth_client: TestClient, db_sess
         assert exp_manifest["summary"]["total_loose_qty"] == 85
         assert exp_manifest["items"][0]["loose_qty"] == 85
         assert exp_manifest["items"][0]["packagings"] == [
-            {"stock_unit_type": "carton", "packing_qty": 12, "carton_count": 2},
-            {"stock_unit_type": "loose", "packing_qty": None, "carton_count": 85},
+            {
+                "stock_unit_type": "carton",
+                "packing_qty": 12,
+                "carton_count": 2,
+                "carton_length_cm": None,
+                "carton_width_cm": None,
+                "carton_height_cm": None,
+            },
+            {
+                "stock_unit_type": "loose",
+                "packing_qty": None,
+                "carton_count": 85,
+                "carton_length_cm": None,
+                "carton_width_cm": None,
+                "carton_height_cm": None,
+            },
         ]
+
+
+def test_import_export_packaging_carton_dimensions_roundtrip(auth_client: TestClient) -> None:
+    wh = auth_client.post("/api/warehouses", json={"name": "外箱导入仓"}).json()
+    root = auth_client.post("/api/categories", json={"name": "装饰"}).json()
+    auth_client.post("/api/categories", json={"name": "挂画", "parent_id": root["id"]})
+
+    # Invalid partial dimensions and loose dimensions are rejected on preview
+    bad_manifest = {
+        "schema_version": 1,
+        "kind": "inventory_import",
+        "items": [
+            {
+                "warehouse": wh["name"],
+                "category": "装饰/挂画",
+                "image": "images/a.png",
+                "packagings": [
+                    {
+                        "stock_unit_type": "carton",
+                        "packing_qty": 12,
+                        "carton_length_cm": "50",
+                    },
+                    {
+                        "stock_unit_type": "loose",
+                        "packing_qty": None,
+                        "carton_length_cm": "10",
+                        "carton_width_cm": "10",
+                        "carton_height_cm": "10",
+                    },
+                ],
+            }
+        ],
+    }
+    bad_zip = _make_zip_bytes(
+        {
+            "manifest.json": json.dumps(bad_manifest, ensure_ascii=False).encode("utf-8"),
+            "images/a.png": _make_image_bytes("PNG", (80, 120, 160)),
+        }
+    )
+    bad_prev = auth_client.post(
+        "/api/data-transfer/import/preview",
+        files={"file": ("bad_dims.zip", bad_zip, "application/zip")},
+    )
+    assert bad_prev.status_code == 200
+    assert bad_prev.json()["valid"] is False
+
+    # Valid roundtrip with carton dimensions
+    good_manifest = {
+        "schema_version": 1,
+        "kind": "inventory_import",
+        "items": [
+            {
+                "warehouse": wh["name"],
+                "category": "装饰/挂画",
+                "original_product_code": "DIM-001",
+                "image": "images/a.png",
+                "packagings": [
+                    {
+                        "stock_unit_type": "carton",
+                        "packing_qty": 12,
+                        "carton_count": 3,
+                        "carton_length_cm": "50.5",
+                        "carton_width_cm": 40,
+                        "carton_height_cm": "30",
+                    }
+                ],
+            }
+        ],
+    }
+    good_zip = _make_zip_bytes(
+        {
+            "manifest.json": json.dumps(good_manifest, ensure_ascii=False).encode("utf-8"),
+            "images/a.png": _make_image_bytes("PNG", (80, 120, 160)),
+        }
+    )
+    good_prev = auth_client.post(
+        "/api/data-transfer/import/preview",
+        files={"file": ("good_dims.zip", good_zip, "application/zip")},
+    )
+    assert good_prev.status_code == 200
+    assert good_prev.json()["valid"] is True
+    assert good_prev.json()["items"][0]["packagings"][0]["carton_length_cm"] == "50.5"
+
+    good_commit = auth_client.post(
+        "/api/data-transfer/import/commit",
+        files={"file": ("good_dims.zip", good_zip, "application/zip")},
+    )
+    assert good_commit.status_code == 200, good_commit.text
+
+    exp_res = auth_client.post("/api/data-transfer/export", json={"format": "zip"})
+    assert exp_res.status_code == 200
+    with zipfile.ZipFile(BytesIO(exp_res.content)) as exported:
+        exp_manifest = json.loads(exported.read("manifest.json").decode("utf-8"))
+        assert exp_manifest["items"][0]["packagings"][0]["carton_length_cm"] == "50.5"
+        assert exp_manifest["items"][0]["packagings"][0]["carton_width_cm"] == "40"
+        assert exp_manifest["items"][0]["packagings"][0]["carton_height_cm"] == "30"

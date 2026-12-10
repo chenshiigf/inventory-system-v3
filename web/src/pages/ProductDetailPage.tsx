@@ -18,6 +18,8 @@ import StockMovementModal from "@/components/products/StockMovementModal";
 import { formatCategoryLabelMap } from "@/lib/categories";
 import {
   formatBeijingTime,
+  formatCartonCbm,
+  formatCartonDimensions,
   formatMovementQuantity,
   formatPackagingLabel,
   formatPrice,
@@ -122,6 +124,20 @@ export default function ProductDetailPage() {
       width: 220,
       render: (_v, row) =>
         formatPackagingLabel(row.packing_qty, detail?.unit ?? null, row.stock_unit_type ?? "carton"),
+    },
+    {
+      title: "外箱尺寸（cm）",
+      key: "carton_dimensions",
+      width: 210,
+      align: "center",
+      render: (_v, row) => {
+        const dimText = formatCartonDimensions(row);
+        if (!dimText) {
+          return "—";
+        }
+        const cbm = formatCartonCbm(row);
+        return cbm ? `${dimText}（${cbm}）` : dimText;
+      },
     },
     {
       title: "单位",

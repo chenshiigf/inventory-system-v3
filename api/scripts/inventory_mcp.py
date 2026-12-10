@@ -330,7 +330,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     ),
     _make_tool(
         "create_product",
-        "新建商品档案（初始库存固定为 0；category_id 必须为二级子分类；支持整箱或散件 stock_unit_type='loose'；可选传本地 image_file_path 上传主图）。默认 dry_run=true 预览。",
+        "新建商品档案（初始库存固定为 0；category_id 必须为二级子分类；支持整箱或散件 stock_unit_type='loose'；整箱可选填外箱长宽高 cm；可选传本地 image_file_path 上传主图）。默认 dry_run=true 预览。",
         {
             "category_id": {"type": "integer", "minimum": 1},
             "warehouse_id": {"type": "integer", "minimum": 1},
@@ -340,6 +340,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "minItems": 1,
                 "items": {"type": ["integer", "null"], "minimum": 1},
                 "description": "装箱数列表；仅单个整箱未定装箱数时可传 [null]；stock_unit_type='loose' 时可省略",
+            },
+            "carton_length_cm": {"type": ["number", "string", "null"]},
+            "carton_width_cm": {"type": ["number", "string", "null"]},
+            "carton_height_cm": {"type": ["number", "string", "null"]},
+            "packagings": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "stock_unit_type": {"type": "string", "enum": ["carton", "loose"]},
+                        "packing_qty": {"type": ["integer", "null"], "minimum": 1},
+                        "carton_length_cm": {"type": ["number", "string", "null"]},
+                        "carton_width_cm": {"type": ["number", "string", "null"]},
+                        "carton_height_cm": {"type": ["number", "string", "null"]},
+                    },
+                    "additionalProperties": False,
+                },
+                "description": "完整包装规格列表（支持为多规格分别设置外箱长宽高 cm）；传入时优先于 packing_qtys。",
             },
             "original_product_code": {"type": "string", "maxLength": 100},
             "size": {"type": "string", "maxLength": 200, "default": ""},
@@ -354,7 +373,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     ),
     _make_tool(
         "batch_edit_products",
-        "批量编辑商品资料（尺寸/单位/单价/备注/装箱数），自动拉取最新 updated_at 乐观锁与包装旧值。默认 dry_run=true 预览。",
+        "批量编辑商品资料（尺寸/单位/单价/备注/装箱数/外箱长宽高 cm），自动拉取最新 updated_at 乐观锁与包装旧值。默认 dry_run=true 预览。",
         {
             "items": {
                 "type": "array",
@@ -377,8 +396,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                                     "id": {"type": "integer", "minimum": 1},
                                     "previous_packing_qty": {"type": ["integer", "null"], "minimum": 1},
                                     "packing_qty": {"type": ["integer", "null"], "minimum": 1},
+                                    "carton_length_cm": {"type": ["number", "string", "null"]},
+                                    "carton_width_cm": {"type": ["number", "string", "null"]},
+                                    "carton_height_cm": {"type": ["number", "string", "null"]},
                                 },
-                                "required": ["packing_qty"],
                                 "additionalProperties": False,
                             },
                         },
@@ -939,6 +960,15 @@ class InventoryMcpServer:
         )
         return self._json_result({"dry_run": False, "result": result, "lines": preview_lines})
 
+    @staticmethod
+    def _normalize_dim_value(val: Any, field_name: str) -> str | None:
+        if val is None:
+            return None
+        if isinstance(val, bool):
+            raise McpToolError(f"{field_name} 不能为布尔值。")
+        text = str(val).strip()
+        return text or None
+
     def _handle_create_product(self, args: dict[str, Any]) -> dict[str, Any]:
         dry_run = args.get("dry_run", True)
         wh_id = int(args["warehouse_id"])
@@ -946,19 +976,56 @@ class InventoryMcpServer:
         wh_name, cat_name = self._validate_warehouse_and_leaf_category(
             warehouse_id=wh_id, category_id=cat_id
         )
-        stock_unit_type = args.get("stock_unit_type") or "carton"
-        if stock_unit_type not in {"carton", "loose"}:
-            raise McpToolError("stock_unit_type 仅支持 'carton' 或 'loose'。")
-        if stock_unit_type == "loose":
-            raw_qtys = args.get("packing_qtys")
-            if raw_qtys not in (None, [], [None]):
-                raise McpToolError("stock_unit_type='loose' 时不能填写装箱数 packing_qtys。")
-            packing_qtys: list[int | None] = [None]
+        raw_packagings = args.get("packagings")
+        packaging_payloads: list[dict[str, Any]] = []
+        if raw_packagings is not None:
+            if not isinstance(raw_packagings, list) or not raw_packagings:
+                raise McpToolError("packagings 必须是非空数组。")
+            for idx, entry in enumerate(raw_packagings, start=1):
+                if not isinstance(entry, dict):
+                    raise McpToolError(f"第 {idx} 个包装规格必须是对象。")
+                unit_type = entry.get("stock_unit_type") or "carton"
+                if unit_type not in {"carton", "loose"}:
+                    raise McpToolError("stock_unit_type 仅支持 'carton' 或 'loose'。")
+                pkg_item: dict[str, Any] = {
+                    "stock_unit_type": unit_type,
+                    "packing_qty": None if unit_type == "loose" else entry.get("packing_qty"),
+                    "carton_count": 0,
+                }
+                if unit_type == "loose" and entry.get("packing_qty") is not None:
+                    raise McpToolError("stock_unit_type='loose' 时不能填写 packing_qty。")
+                for dim_key in ("carton_length_cm", "carton_width_cm", "carton_height_cm"):
+                    if dim_key in entry:
+                        pkg_item[dim_key] = self._normalize_dim_value(
+                            entry[dim_key], f"packagings[{idx}].{dim_key}"
+                        )
+                packaging_payloads.append(pkg_item)
         else:
-            raw_qtys = args.get("packing_qtys")
-            if not raw_qtys:
-                raise McpToolError("整箱建档请提供 packing_qtys（单包装未定可传 [null]）。")
-            packing_qtys = list(raw_qtys)
+            stock_unit_type = args.get("stock_unit_type") or "carton"
+            if stock_unit_type not in {"carton", "loose"}:
+                raise McpToolError("stock_unit_type 仅支持 'carton' 或 'loose'。")
+            if stock_unit_type == "loose":
+                raw_qtys = args.get("packing_qtys")
+                if raw_qtys not in (None, [], [None]):
+                    raise McpToolError("stock_unit_type='loose' 时不能填写装箱数 packing_qtys。")
+                packing_qtys: list[int | None] = [None]
+            else:
+                raw_qtys = args.get("packing_qtys")
+                if not raw_qtys:
+                    raise McpToolError("整箱建档请提供 packing_qtys（单包装未定可传 [null]）。")
+                packing_qtys = list(raw_qtys)
+            top_dims = {
+                dim_key: self._normalize_dim_value(args.get(dim_key), dim_key)
+                for dim_key in ("carton_length_cm", "carton_width_cm", "carton_height_cm")
+                if dim_key in args
+            }
+            if any(v is not None for v in top_dims.values()) and len(packing_qtys) > 1:
+                raise McpToolError("多包装建档同时设置外箱尺寸时，请改用 packagings 数组。")
+            for q in packing_qtys:
+                pkg_item = {"stock_unit_type": stock_unit_type, "packing_qty": q, "carton_count": 0}
+                pkg_item.update(top_dims)
+                packaging_payloads.append(pkg_item)
+
         image_file = args.get("image_file_path")
         if image_file:
             img_path_obj, _ = self.api.validate_local_image(str(image_file))
@@ -973,10 +1040,7 @@ class InventoryMcpServer:
             "unit": args.get("unit"),
             "price": str(args["price"]) if args.get("price") is not None else None,
             "remark": args.get("remark"),
-            "packagings": [
-                {"stock_unit_type": stock_unit_type, "packing_qty": q, "carton_count": 0}
-                for q in packing_qtys
-            ],
+            "packagings": packaging_payloads,
         }
         if dry_run:
             return self._json_result(
@@ -1040,23 +1104,39 @@ class InventoryMcpServer:
                     if live_pkg is None:
                         raise McpToolError(f"商品 {prod.get('product_code')} 无法匹配要修改的包装行，请传入包装 id。")
                     if live_pkg.get("stock_unit_type") == "loose":
-                        raise McpToolError(f"商品 {prod.get('product_code')} 的散件规格（id={live_pkg['id']}）不支持修改装箱数。")
-                    prev_qty = (
-                        pkg_in["previous_packing_qty"]
-                        if "previous_packing_qty" in pkg_in
-                        else live_pkg.get("packing_qty")
-                    )
-                    if live_pkg["carton_count"] != 0 and not confirm_stocked_packing:
-                        warnings.append(
-                            f"{prod.get('product_code')} 包装 id={live_pkg['id']} 当前库存 {live_pkg['carton_count']} 箱，提交时需设 confirm_stocked_packing=true。"
+                        raise McpToolError(
+                            f"商品 {prod.get('product_code')} 的散件规格（id={live_pkg['id']}）不支持修改装箱数或外箱尺寸。"
                         )
-                    pkg_edits.append(
-                        {
-                            "id": live_pkg["id"],
-                            "previous_packing_qty": prev_qty,
-                            "packing_qty": pkg_in["packing_qty"],
-                        }
-                    )
+                    has_qty = "packing_qty" in pkg_in
+                    dim_keys = ("carton_length_cm", "carton_width_cm", "carton_height_cm")
+                    present_dims = [k for k in dim_keys if k in pkg_in]
+                    if not has_qty and not present_dims:
+                        raise McpToolError("packagings 每一项至少需要包含 packing_qty 或外箱长宽高。")
+                    if present_dims and len(present_dims) != 3:
+                        raise McpToolError(
+                            "修改外箱尺寸需同时传入 carton_length_cm、carton_width_cm、carton_height_cm。"
+                        )
+                    pkg_edit: dict[str, Any] = {"id": live_pkg["id"]}
+                    if has_qty:
+                        prev_qty = (
+                            pkg_in["previous_packing_qty"]
+                            if "previous_packing_qty" in pkg_in
+                            else live_pkg.get("packing_qty")
+                        )
+                        if (
+                            pkg_in["packing_qty"] != live_pkg.get("packing_qty")
+                            and live_pkg["carton_count"] != 0
+                            and not confirm_stocked_packing
+                        ):
+                            warnings.append(
+                                f"{prod.get('product_code')} 包装 id={live_pkg['id']} 当前库存 {live_pkg['carton_count']} 箱，提交时需设 confirm_stocked_packing=true。"
+                            )
+                        pkg_edit["previous_packing_qty"] = prev_qty
+                        pkg_edit["packing_qty"] = pkg_in["packing_qty"]
+                    if present_dims:
+                        for dim_key in dim_keys:
+                            pkg_edit[dim_key] = self._normalize_dim_value(pkg_in[dim_key], dim_key)
+                    pkg_edits.append(pkg_edit)
                 item_body["packagings"] = pkg_edits
                 diff_row["changes"]["packagings"] = pkg_edits
 

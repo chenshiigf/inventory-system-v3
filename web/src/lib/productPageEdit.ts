@@ -1,4 +1,15 @@
-import type { Product, ProductBatchEditItem, ProductUnit } from "../types/inventory.ts";
+import type {
+  BatchPackingQtyEdit,
+  Product,
+  ProductBatchEditItem,
+  ProductUnit,
+} from "../types/inventory.ts";
+
+export interface CartonDimensionDraft {
+  length: string;
+  width: string;
+  height: string;
+}
 
 export interface ProductPageDraft {
   size?: string;
@@ -6,6 +17,7 @@ export interface ProductPageDraft {
   price?: string;
   remark?: string;
   packingQuantities?: Record<number, string>;
+  cartonDimensions?: Record<number, CartonDimensionDraft>;
 }
 
 export type ProductPageDrafts = Record<number, ProductPageDraft | undefined>;
@@ -17,6 +29,15 @@ export interface PreparedPageEdit {
 }
 
 const PRICE_PATTERN = /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/;
+const DIMENSION_PATTERN = /^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/;
+
+function toComparableNumber(value: string | number | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
 
 export function prepareProductPageEdit(
   products: Product[],
@@ -79,37 +100,90 @@ export function prepareProductPageEdit(
     );
     const finalQuantities: Array<number | null> = [];
     for (const [index, packaging] of cartonPackagings.entries()) {
+      const pkgEdit: BatchPackingQtyEdit = { id: packaging.id };
+      let hasPkgChange = false;
+
       const raw = draft.packingQuantities?.[packaging.id];
       if (raw === undefined) {
         finalQuantities.push(packaging.packing_qty);
-        continue;
-      }
-      const trimmed = raw.trim();
-      const nextQty = trimmed ? Number(trimmed) : null;
-      if (trimmed && (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(nextQty) || (nextQty ?? 0) <= 0)) {
-        return {
-          items,
-          stockedPacking,
-          error: `${label}第 ${index + 1} 个包装的装箱数须为正整数。`,
-        };
-      }
-      if (nextQty === null && cartonPackagings.length > 1) {
-        return {
-          items,
-          stockedPacking,
-          error: `${label}有多个包装，第 ${index + 1} 个包装的装箱数不能为空。`,
-        };
-      }
-      finalQuantities.push(nextQty);
-      if (nextQty !== packaging.packing_qty) {
-        (item.packagings ??= []).push({
-          id: packaging.id,
-          previous_packing_qty: packaging.packing_qty,
-          packing_qty: nextQty,
-        });
-        if (packaging.carton_count !== 0) {
-          stockedPacking = true;
+      } else {
+        const trimmed = raw.trim();
+        const nextQty = trimmed ? Number(trimmed) : null;
+        if (trimmed && (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(nextQty) || (nextQty ?? 0) <= 0)) {
+          return {
+            items,
+            stockedPacking,
+            error: `${label}第 ${index + 1} 个包装的装箱数须为正整数。`,
+          };
         }
+        if (nextQty === null && cartonPackagings.length > 1) {
+          return {
+            items,
+            stockedPacking,
+            error: `${label}有多个包装，第 ${index + 1} 个包装的装箱数不能为空。`,
+          };
+        }
+        finalQuantities.push(nextQty);
+        if (nextQty !== packaging.packing_qty) {
+          pkgEdit.previous_packing_qty = packaging.packing_qty;
+          pkgEdit.packing_qty = nextQty;
+          hasPkgChange = true;
+          if (packaging.carton_count !== 0) {
+            stockedPacking = true;
+          }
+        }
+      }
+
+      const dimDraft = draft.cartonDimensions?.[packaging.id];
+      if (dimDraft !== undefined) {
+        const lStr = dimDraft.length.trim();
+        const wStr = dimDraft.width.trim();
+        const hStr = dimDraft.height.trim();
+        const rawDims = [lStr, wStr, hStr];
+        const nonEmptyCount = rawDims.filter(Boolean).length;
+        if (nonEmptyCount > 0 && nonEmptyCount < 3) {
+          return {
+            items,
+            stockedPacking,
+            error: `${label}第 ${index + 1} 个包装的外箱长、宽、高需同时填写或同时留空。`,
+          };
+        }
+        for (const dimVal of rawDims) {
+          if (
+            dimVal &&
+            (!DIMENSION_PATTERN.test(dimVal) || Number(dimVal) <= 0 || Number(dimVal) >= 1_000_000)
+          ) {
+            return {
+              items,
+              stockedPacking,
+              error: `${label}第 ${index + 1} 个包装的外箱尺寸须为大于 0 的数字（最多两位小数）。`,
+            };
+          }
+        }
+        const nextDims: [number | null, number | null, number | null] = [
+          lStr ? Number(lStr) : null,
+          wStr ? Number(wStr) : null,
+          hStr ? Number(hStr) : null,
+        ];
+        const origDims: [number | null, number | null, number | null] = [
+          toComparableNumber(packaging.carton_length_cm),
+          toComparableNumber(packaging.carton_width_cm),
+          toComparableNumber(packaging.carton_height_cm),
+        ];
+        if (
+          nextDims[0] !== origDims[0] ||
+          nextDims[1] !== origDims[1] ||
+          nextDims[2] !== origDims[2]
+        ) {
+          pkgEdit.carton_length_cm = lStr || null;
+          pkgEdit.carton_width_cm = wStr || null;
+          pkgEdit.carton_height_cm = hStr || null;
+          hasPkgChange = true;
+        }
+      }
+
+      if (hasPkgChange) {
+        (item.packagings ??= []).push(pkgEdit);
       }
     }
 
@@ -151,7 +225,7 @@ export function describeProductPageEditError(
         price: "单价",
         unit: "单位",
         remark: "备注",
-        packagings: "装箱数",
+        packagings: "包装规格",
         updated_at: "资料版本",
       };
       const code = product?.product_code ?? item?.product_id ?? issue.loc[2] + 1;

@@ -72,7 +72,16 @@ ALLOWED_ITEM_KEYS = frozenset(
         "packagings",
     }
 )
-ALLOWED_PACKAGING_KEYS = frozenset({"stock_unit_type", "packing_qty", "carton_count"})
+ALLOWED_PACKAGING_KEYS = frozenset(
+    {
+        "stock_unit_type",
+        "packing_qty",
+        "carton_count",
+        "carton_length_cm",
+        "carton_width_cm",
+        "carton_height_cm",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,9 @@ class _ValidatedPackaging:
     stock_unit_type: StockUnitType
     packing_qty: int | None
     carton_count: int
+    carton_length_cm: Decimal | None = None
+    carton_width_cm: Decimal | None = None
+    carton_height_cm: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -128,7 +140,7 @@ def build_import_template(db: Session) -> dict[str, Any]:
             "每款商品必须填写 image（例如 \"images/SAMPLE-001.jpg\"），支持 JPG/PNG/WEBP；缺失或无效图片会被拦截。",
             "warehouse 必须精确匹配 reference.warehouses 中的仓库名称。",
             "category 必须使用「一级分类/二级分类」格式，且精确匹配 reference.categories。",
-            "packagings 至少包含 1 个规格；stock_unit_type 可选 \"carton\"（默认整箱）或 \"loose\"（散件按 pcs/set 计，最多 1 条且 packing_qty 须为 null）；整箱单包装时 packing_qty 可为 null，多包装时须为不重复正整数；carton_count 为可选期初库存数量（默认 0，大于 0 将自动生成「批量导入期初入库」IN 流水）。",
+            "packagings 至少包含 1 个规格；stock_unit_type 可选 \"carton\"（默认整箱）或 \"loose\"（散件按 pcs/set 计，最多 1 条且 packing_qty 须为 null）；整箱单包装时 packing_qty 可为 null，多包装时须为不重复正整数；整箱规格可选填外箱长宽高 carton_length_cm / carton_width_cm / carton_height_cm（单位 cm，须同时填写或同时留空，散件勿填）；carton_count 为可选期初库存数量（默认 0，大于 0 将自动生成「批量导入期初入库」IN 流水）。",
             "unit 仅支持 \"pcs\"、\"set\" 或 null；price 为 RMB 单价字符串（最多两位小数）或 null。",
         ],
         "reference": {
@@ -147,7 +159,16 @@ def build_import_template(db: Session) -> dict[str, Any]:
                 "price": "18.50",
                 "remark": "示例商品（单包装，含期初库存）",
                 "image": "images/SAMPLE-001.jpg",
-                "packagings": [{"stock_unit_type": "carton", "packing_qty": 24, "carton_count": 10}],
+                "packagings": [
+                    {
+                        "stock_unit_type": "carton",
+                        "packing_qty": 24,
+                        "carton_count": 10,
+                        "carton_length_cm": "50",
+                        "carton_width_cm": "40",
+                        "carton_height_cm": "30",
+                    }
+                ],
             },
             {
                 "warehouse": sample_warehouse,
@@ -283,6 +304,9 @@ def commit_import(
                         stock_unit_type=pkg.stock_unit_type,
                         packing_qty=pkg.packing_qty,
                         carton_count=pkg.carton_count,
+                        carton_length_cm=pkg.carton_length_cm,
+                        carton_width_cm=pkg.carton_width_cm,
+                        carton_height_cm=pkg.carton_height_cm,
                         sort_order=sort_order,
                         created_at=created_at_utc,
                         updated_at=created_at_utc,
@@ -542,6 +566,9 @@ def build_export_payload(
                         "stock_unit_type": pkg.stock_unit_type,
                         "packing_qty": pkg.packing_qty,
                         "carton_count": pkg.carton_count,
+                        "carton_length_cm": _format_dim_str(pkg.carton_length_cm),
+                        "carton_width_cm": _format_dim_str(pkg.carton_width_cm),
+                        "carton_height_cm": _format_dim_str(pkg.carton_height_cm),
                     }
                     for pkg in sorted(product.packagings, key=lambda p: (p.sort_order, p.id))
                 ],
@@ -582,7 +609,7 @@ def build_export_payload(
             "price": "单价（RMB，两位小数字符串或 null）",
             "remark": "商品备注",
             "image": "ZIP 包内图片相对路径（WebP，若商品暂无主图则为 null）",
-            "packagings": "包装规格列表：stock_unit_type=carton(整箱)/loose(散件)，packing_qty=每箱装箱数（散件为 null），carton_count=当前箱数或散件个数",
+            "packagings": "包装规格列表：stock_unit_type=carton(整箱)/loose(散件)，packing_qty=每箱装箱数（散件为 null），carton_count=当前箱数或散件个数，carton_length_cm/carton_width_cm/carton_height_cm=外箱长宽高(cm，整箱可选)",
             "total_carton_count": "所有整箱包装当前库存箱数合计",
             "loose_qty": "当前散件库存个数合计（pcs/set）",
         },
@@ -1067,6 +1094,9 @@ def _validate_one_item(
                 stock_unit_type=pkg.stock_unit_type,
                 packing_qty=pkg.packing_qty,
                 carton_count=pkg.carton_count,
+                carton_length_cm=_format_dim_str(pkg.carton_length_cm),
+                carton_width_cm=_format_dim_str(pkg.carton_width_cm),
+                carton_height_cm=_format_dim_str(pkg.carton_height_cm),
             )
             for pkg in validated_packagings
         ],
@@ -1131,6 +1161,45 @@ def _parse_price(raw_price: Any) -> tuple[Decimal | None, str | None]:
     return quantized, None
 
 
+def _format_dim_str(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _parse_dimension_cm(raw_val: Any, label: str) -> tuple[Decimal | None, str | None]:
+    if raw_val is None:
+        return None, None
+    if isinstance(raw_val, bool):
+        return None, f"{label}不能为布尔值。"
+    if isinstance(raw_val, str):
+        text = raw_val.strip()
+        if not text:
+            return None, None
+    elif isinstance(raw_val, (int, float)):
+        text = str(raw_val)
+    else:
+        return None, f"{label}须为正数、数字字符串或 null。"
+
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None, f"{label}格式无效：{raw_val!r}。"
+    if not value.is_finite():
+        return None, f"{label}必须是有效数字。"
+    if value <= 0:
+        return None, f"{label}必须大于 0。"
+    quantized = value.quantize(Decimal("0.01"))
+    if value != quantized:
+        return None, f"{label}「{text}」最多支持两位小数。"
+    if quantized >= Decimal("1000000"):
+        return None, f"{label}超出允许范围（须小于 1000000 cm）。"
+    return quantized, None
+
+
 def _parse_packagings(raw_packagings: Any) -> tuple[list[_ValidatedPackaging], list[str]]:
     if not isinstance(raw_packagings, list) or len(raw_packagings) == 0:
         return [], ["包装规格（packagings）须为非空数组，至少包含 1 个规格。"]
@@ -1177,11 +1246,40 @@ def _parse_packagings(raw_packagings: Any) -> tuple[list[_ValidatedPackaging], l
         else:
             carton_count = raw_carton
 
+        dim_values: list[Decimal | None] = []
+        dim_failed = False
+        for dim_key, dim_label in (
+            ("carton_length_cm", "外箱长"),
+            ("carton_width_cm", "外箱宽"),
+            ("carton_height_cm", "外箱高"),
+        ):
+            parsed_dim, dim_err = _parse_dimension_cm(
+                entry.get(dim_key), f"第 {idx} 个包装的{dim_label}（{dim_key}）"
+            )
+            if dim_err is not None:
+                errors.append(dim_err)
+                dim_failed = True
+                break
+            dim_values.append(parsed_dim)
+        if dim_failed:
+            continue
+
+        length_cm, width_cm, height_cm = dim_values
+        if stock_unit_type == "loose" and any(v is not None for v in dim_values):
+            errors.append(f"第 {idx} 个散件规格不能填写外箱尺寸。")
+            continue
+        if any(v is not None for v in dim_values) and any(v is None for v in dim_values):
+            errors.append(f"第 {idx} 个包装的外箱长、宽、高须同时填写或同时留空。")
+            continue
+
         parsed.append(
             _ValidatedPackaging(
                 stock_unit_type=stock_unit_type,
                 packing_qty=packing_qty,
                 carton_count=carton_count,
+                carton_length_cm=length_cm,
+                carton_width_cm=width_cm,
+                carton_height_cm=height_cm,
             )
         )
 

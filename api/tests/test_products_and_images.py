@@ -317,3 +317,172 @@ def test_product_create_update_packaging_swap_and_batch_edit(auth_client: TestCl
         ).status_code
         == 200
     )
+
+
+def test_packaging_carton_dimensions_lifecycle(auth_client: TestClient) -> None:
+    wh = auth_client.post("/api/warehouses", json={"name": "尺寸仓"}).json()
+    root = auth_client.post("/api/categories", json={"name": "箱规类"}).json()
+    child = auth_client.post("/api/categories", json={"name": "陶瓷摆件", "parent_id": root["id"]}).json()
+
+    # Reject partial dimensions & dimensions on loose packaging
+    partial = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "packagings": [
+                {
+                    "stock_unit_type": "carton",
+                    "packing_qty": 12,
+                    "carton_length_cm": "50",
+                    "carton_width_cm": "40",
+                }
+            ],
+        },
+    )
+    assert partial.status_code == 422
+
+    loose_with_dims = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "packagings": [
+                {
+                    "stock_unit_type": "loose",
+                    "packing_qty": None,
+                    "carton_length_cm": "50",
+                    "carton_width_cm": "40",
+                    "carton_height_cm": "30",
+                }
+            ],
+        },
+    )
+    assert loose_with_dims.status_code == 422
+
+    # Create multi-packaging product with distinct outer carton dimensions
+    created = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "unit": "pcs",
+            "packagings": [
+                {
+                    "stock_unit_type": "carton",
+                    "packing_qty": 12,
+                    "carton_length_cm": "40.5",
+                    "carton_width_cm": "30",
+                    "carton_height_cm": "25",
+                },
+                {
+                    "stock_unit_type": "carton",
+                    "packing_qty": 24,
+                    "carton_length_cm": "55",
+                    "carton_width_cm": "42",
+                    "carton_height_cm": "36",
+                },
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    prod = created.json()
+    pkg1, pkg2 = prod["packagings"]
+    assert pkg1["carton_length_cm"] == "40.50"
+    assert pkg2["carton_height_cm"] == "36.00"
+
+    # Stock in pkg1 so it becomes stocked
+    in_res = auth_client.post(
+        f"/api/products/{prod['id']}/stock/in",
+        json={"product_packaging_id": pkg1["id"], "quantity": 5},
+    )
+    assert in_res.status_code == 201
+    prod = auth_client.get(f"/api/products/{prod['id']}").json()
+
+    # Dimension-only batch edit on stocked carton succeeds WITHOUT confirm_stocked_packing
+    dim_edit = auth_client.post(
+        "/api/products/batch/edit",
+        json={
+            "items": [
+                {
+                    "product_id": prod["id"],
+                    "updated_at": prod["updated_at"],
+                    "packagings": [
+                        {
+                            "id": pkg1["id"],
+                            "carton_length_cm": "42",
+                            "carton_width_cm": "31",
+                            "carton_height_cm": "26",
+                        }
+                    ],
+                }
+            ],
+            "confirm_stocked_packing": False,
+        },
+    )
+    assert dim_edit.status_code == 200, dim_edit.text
+    assert dim_edit.json() == {"updated_count": 1}
+
+    reloaded = auth_client.get(f"/api/products/{prod['id']}").json()
+    assert reloaded["packagings"][0]["carton_length_cm"] == "42.00"
+    assert reloaded["packagings"][0]["carton_width_cm"] == "31.00"
+    assert reloaded["packagings"][0]["carton_height_cm"] == "26.00"
+
+    # Batch edit can also clear dimensions to null without confirm_stocked_packing
+    clear_edit = auth_client.post(
+        "/api/products/batch/edit",
+        json={
+            "items": [
+                {
+                    "product_id": reloaded["id"],
+                    "updated_at": reloaded["updated_at"],
+                    "packagings": [
+                        {
+                            "id": pkg1["id"],
+                            "carton_length_cm": None,
+                            "carton_width_cm": None,
+                            "carton_height_cm": None,
+                        }
+                    ],
+                }
+            ],
+            "confirm_stocked_packing": False,
+        },
+    )
+    assert clear_edit.status_code == 200
+    cleared = auth_client.get(f"/api/products/{prod['id']}").json()
+    assert cleared["packagings"][0]["carton_length_cm"] is None
+    assert cleared["packagings"][1]["carton_length_cm"] == "55.00"
+
+    # PUT update can add dims & switching zero-stock carton -> loose clears dims cleanly
+    single = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "packagings": [
+                {
+                    "stock_unit_type": "carton",
+                    "packing_qty": 10,
+                    "carton_length_cm": "30",
+                    "carton_width_cm": "20",
+                    "carton_height_cm": "15",
+                }
+            ],
+        },
+    ).json()
+    switched = auth_client.patch(
+        f"/api/products/{single['id']}",
+        json={
+            "packagings": [
+                {
+                    "id": single["packagings"][0]["id"],
+                    "stock_unit_type": "loose",
+                    "packing_qty": None,
+                }
+            ]
+        },
+    )
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["packagings"][0]["stock_unit_type"] == "loose"
+    assert switched.json()["packagings"][0]["carton_length_cm"] is None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -177,6 +178,15 @@ def create_product(db: Session, payload: ProductCreate) -> Product:
                     stock_unit_type=packaging.stock_unit_type,
                     packing_qty=packaging.packing_qty,
                     carton_count=0,
+                    carton_length_cm=(
+                        None if packaging.stock_unit_type == "loose" else packaging.carton_length_cm
+                    ),
+                    carton_width_cm=(
+                        None if packaging.stock_unit_type == "loose" else packaging.carton_width_cm
+                    ),
+                    carton_height_cm=(
+                        None if packaging.stock_unit_type == "loose" else packaging.carton_height_cm
+                    ),
                     sort_order=sort_order,
                 )
                 for sort_order, packaging in enumerate(payload.packagings)
@@ -310,7 +320,10 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
             for product in _get_batch_products(db, edited_ids, with_packagings=True)
         }
         product_changes: list[tuple[Product, dict]] = []
-        packing_changes: list[tuple[ProductPackaging, int | None]] = []
+        qty_changes: list[tuple[ProductPackaging, int | None]] = []
+        dim_changes: list[
+            tuple[ProductPackaging, tuple[Decimal | None, Decimal | None, Decimal | None]]
+        ] = []
         stocked_products: list[str] = []
 
         for item in payload.items:
@@ -331,7 +344,10 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
             carton_packagings = [row for row in product.packagings if row.stock_unit_type == "carton"]
             quantities = {row.id: row.packing_qty for row in carton_packagings}
             seen: set[int] = set()
-            changed_packagings: list[tuple[ProductPackaging, int | None]] = []
+            changed_qty_packagings: list[tuple[ProductPackaging, int | None]] = []
+            changed_dim_packagings: list[
+                tuple[ProductPackaging, tuple[Decimal | None, Decimal | None, Decimal | None]]
+            ] = []
 
             for change in item.packagings:
                 if change.id in seen:
@@ -341,36 +357,57 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
                     )
                 seen.add(change.id)
                 row = packagings.get(change.id)
-                if row is None or row.packing_qty != change.previous_packing_qty:
+                if row is None:
                     raise DomainError(
-                        f"商品 {label} 的包装 ID {change.id} 或原装箱数已变更，请刷新商品列表后重试。",
+                        f"商品 {label} 的包装 ID {change.id} 已变更，请刷新商品列表后重试。",
                         status_code=409,
                     )
                 if row.stock_unit_type == "loose":
                     raise DomainError(
-                        f"商品 {label} 的散件库存不支持设置装箱数。",
+                        f"商品 {label} 的散件库存不支持设置装箱数或外箱尺寸。",
                         status_code=422,
                     )
-                if row.packing_qty == change.packing_qty:
-                    continue
-                if change.packing_qty is None and len(carton_packagings) > 1:
-                    raise DomainError(
-                        f"商品 {label} 有多个包装，包装 ID {change.id} 的装箱数不能为空。",
-                        status_code=422,
-                    )
-                quantities[row.id] = change.packing_qty
-                changed_packagings.append((row, change.packing_qty))
 
-            if changed_packagings:
+                if change.has_qty_edit:
+                    if row.packing_qty != change.previous_packing_qty:
+                        raise DomainError(
+                            f"商品 {label} 的包装 ID {change.id} 或原装箱数已变更，请刷新商品列表后重试。",
+                            status_code=409,
+                        )
+                    if row.packing_qty != change.packing_qty:
+                        if change.packing_qty is None and len(carton_packagings) > 1:
+                            raise DomainError(
+                                f"商品 {label} 有多个包装，包装 ID {change.id} 的装箱数不能为空。",
+                                status_code=422,
+                            )
+                        quantities[row.id] = change.packing_qty
+                        changed_qty_packagings.append((row, change.packing_qty))
+
+                if change.has_dim_edit:
+                    next_dims = (
+                        change.carton_length_cm,
+                        change.carton_width_cm,
+                        change.carton_height_cm,
+                    )
+                    cur_dims = (
+                        row.carton_length_cm,
+                        row.carton_width_cm,
+                        row.carton_height_cm,
+                    )
+                    if next_dims != cur_dims:
+                        changed_dim_packagings.append((row, next_dims))
+
+            if changed_qty_packagings:
                 filled_quantities = [qty for qty in quantities.values() if qty is not None]
                 if len(filled_quantities) != len(set(filled_quantities)):
                     raise DomainError(f"商品 {label} 的装箱数不能重复。", status_code=422)
-                if any(row.carton_count != 0 for row, _ in changed_packagings):
+                if any(row.carton_count != 0 for row, _ in changed_qty_packagings):
                     stocked_products.append(label)
 
-            if fields or changed_packagings:
+            if fields or changed_qty_packagings or changed_dim_packagings:
                 product_changes.append((product, fields))
-                packing_changes.extend(changed_packagings)
+                qty_changes.extend(changed_qty_packagings)
+                dim_changes.extend(changed_dim_packagings)
 
         if stocked_products and not payload.confirm_stocked_packing:
             raise DomainError(
@@ -382,12 +419,17 @@ def batch_edit_products(db: Session, payload: ProductBatchEditRequest) -> int:
             )
 
         # Clear changed packing_qty values together so swapping two packagings cannot hit UNIQUE.
-        if packing_changes:
-            for row, _ in packing_changes:
+        if qty_changes:
+            for row, _ in qty_changes:
                 row.packing_qty = None
             db.flush()
-            for row, quantity in packing_changes:
+            for row, quantity in qty_changes:
                 row.packing_qty = quantity
+
+        for row, (length_cm, width_cm, height_cm) in dim_changes:
+            row.carton_length_cm = length_cm
+            row.carton_width_cm = width_cm
+            row.carton_height_cm = height_cm
 
         updated_at = utc_now()
         for product, fields in product_changes:
@@ -482,16 +524,26 @@ def _update_product_packagings(
 
     updated_packagings: list[ProductPackaging] = []
     for sort_order, incoming in enumerate(packagings):
+        is_loose = incoming.stock_unit_type == "loose"
+        length_cm = None if is_loose else incoming.carton_length_cm
+        width_cm = None if is_loose else incoming.carton_width_cm
+        height_cm = None if is_loose else incoming.carton_height_cm
         if incoming.id is not None:
             packaging = existing_by_id[incoming.id]
             packaging.stock_unit_type = incoming.stock_unit_type
-            packaging.packing_qty = None if incoming.stock_unit_type == "loose" else incoming.packing_qty
+            packaging.packing_qty = None if is_loose else incoming.packing_qty
+            packaging.carton_length_cm = length_cm
+            packaging.carton_width_cm = width_cm
+            packaging.carton_height_cm = height_cm
             packaging.sort_order = sort_order
         else:
             packaging = ProductPackaging(
                 stock_unit_type=incoming.stock_unit_type,
-                packing_qty=None if incoming.stock_unit_type == "loose" else incoming.packing_qty,
+                packing_qty=None if is_loose else incoming.packing_qty,
                 carton_count=0,
+                carton_length_cm=length_cm,
+                carton_width_cm=width_cm,
+                carton_height_cm=height_cm,
                 sort_order=sort_order,
             )
         updated_packagings.append(packaging)

@@ -75,6 +75,9 @@ export interface ProductPackaging {
   stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
   sort_order: number;
 }
 
@@ -115,7 +118,14 @@ export interface ProductCreatePayload {
   original_product_code?: string | null;
   image_path?: string | null;
   size?: string;
-  packagings: Array<{ stock_unit_type?: StockUnitType; packing_qty: number | null; carton_count: 0 }>;
+  packagings: Array<{
+    stock_unit_type?: StockUnitType;
+    packing_qty: number | null;
+    carton_count: 0;
+    carton_length_cm?: string | number | null;
+    carton_width_cm?: string | number | null;
+    carton_height_cm?: string | number | null;
+  }>;
   unit?: ProductUnit | null;
   price?: string | number | null;
   remark?: string | null;
@@ -127,7 +137,14 @@ export interface ProductUpdatePayload {
   original_product_code?: string | null;
   image_path?: string | null;
   size?: string;
-  packagings?: Array<{ id?: number | null; stock_unit_type?: StockUnitType; packing_qty: number | null }>;
+  packagings?: Array<{
+    id?: number | null;
+    stock_unit_type?: StockUnitType;
+    packing_qty: number | null;
+    carton_length_cm?: string | number | null;
+    carton_width_cm?: string | number | null;
+    carton_height_cm?: string | number | null;
+  }>;
   unit?: ProductUnit | null;
   price?: string | number | null;
   remark?: string | null;
@@ -135,8 +152,11 @@ export interface ProductUpdatePayload {
 
 export interface BatchPackingQtyEdit {
   id: number;
-  previous_packing_qty: number | null;
-  packing_qty: number | null;
+  previous_packing_qty?: number | null;
+  packing_qty?: number | null;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
 }
 
 export interface ProductBatchEditItem {
@@ -262,6 +282,9 @@ export interface DataImportPreviewPackaging {
   stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
+  carton_length_cm?: string | null;
+  carton_width_cm?: string | null;
+  carton_height_cm?: string | null;
 }
 
 export interface DataImportPreviewItem {

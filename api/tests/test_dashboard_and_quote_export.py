@@ -135,8 +135,8 @@ def test_domestic_and_overseas_quote_export(settings_factory) -> None:
         dom_wb = load_workbook(BytesIO(dom_res.content))
         dom_ws = dom_wb["报价单"]
         assert dom_ws["A2"].value == "客户名称：'=Acme"
-        assert [dom_ws.cell(4, c).value for c in range(1, 10)] == [
-            "序号", "图片", "商品编号", "尺寸", "装箱数", "单位", "单价（RMB）", "当前库存（箱）", "备注"
+        assert [dom_ws.cell(4, c).value for c in range(1, 11)] == [
+            "序号", "图片", "商品编号", "尺寸", "装箱数", "单位", "单价（RMB）", "当前库存（箱）", "外箱尺寸（cm）", "备注"
         ]
         # 2 packagings -> 2 rows (rows 5 and 6)
         assert dom_ws["D5"].value == "'=10x20cm"
@@ -144,7 +144,8 @@ def test_domestic_and_overseas_quote_export(settings_factory) -> None:
         assert dom_ws["H5"].value == 5
         assert dom_ws["E6"].value == 24
         assert dom_ws["H6"].value == 0
-        assert dom_ws["I5"].value == "'=SUM(1,2)"
+        assert dom_ws["I4"].value == "外箱尺寸（cm）"
+        assert dom_ws["J5"].value == "'=SUM(1,2)"
         assert len(dom_ws._images) == 2
         _assert_full_res_cell_image(
             dom_res.content,
@@ -174,7 +175,9 @@ def test_domestic_and_overseas_quote_export(settings_factory) -> None:
         assert ovs_ws["G6"].value == 2.0  # 14.50 / 7.25 == 2.00
         assert ovs_ws.protection.sheet is True
         assert ovs_ws["I6"].protection.locked is False
-        assert ovs_ws["L6"].protection.locked is False
+        assert ovs_ws["L5"].value == "Carton Size (cm)"
+        assert ovs_ws["L6"].protection.locked is True
+        assert ovs_ws["M6"].protection.locked is False
         assert ovs_ws["G6"].protection.locked is True
         assert "SUM(I6:I7)" in ovs_ws["K9"].value
         _assert_full_res_cell_image(
@@ -208,7 +211,15 @@ def test_dashboard_and_quote_export_with_loose_stock(auth_client: TestClient) ->
             "warehouse_id": wh["id"],
             "unit": "pcs",
             "price": "10.00",
-            "packagings": [{"stock_unit_type": "carton", "packing_qty": 24}],
+            "packagings": [
+                {
+                    "stock_unit_type": "carton",
+                    "packing_qty": 24,
+                    "carton_length_cm": "50.5",
+                    "carton_width_cm": "40",
+                    "carton_height_cm": "30",
+                }
+            ],
         },
     ).json()
     p_zero = auth_client.post(
@@ -262,8 +273,10 @@ def test_dashboard_and_quote_export_with_loose_stock(auth_client: TestClient) ->
     assert dom_ws["H5"].value == "120 pcs"
     assert dom_ws["E6"].value == 24
     assert dom_ws["H6"].value == "3 箱"
+    assert dom_ws["I6"].value == "50.5×40×30"
     assert dom_ws["E7"].value == "散件"
     assert dom_ws["H7"].value == "15 pcs"
+    assert dom_ws["I7"].value is None
 
     # Overseas quote export (Option A) with loose rows
     ovs_res = auth_client.post(
@@ -274,9 +287,12 @@ def test_dashboard_and_quote_export_with_loose_stock(auth_client: TestClient) ->
     ovs_ws = load_workbook(BytesIO(ovs_res.content))["Quotation"]
     assert ovs_ws["H5"].value == "Stock"
     assert ovs_ws["I5"].value == "Order"
+    assert ovs_ws["L5"].value == "Carton Size (cm)"
     assert ovs_ws["E6"].value == "Loose"
     assert ovs_ws["H6"].value == 120
+    assert ovs_ws["L6"].value is None
     assert ovs_ws["J6"].value == '=IF(IFERROR(AND(I6<>"",IF(ISNUMBER(I6),OR(I6<0,I6<>INT(I6)),TRUE)),TRUE),"Check order",IF(I6="","",I6))'
     assert ovs_ws["E7"].value == 24
+    assert ovs_ws["L7"].value == "50.5×40×30"
     assert ovs_ws["E8"].value == "Loose"
     assert 'SUMIF(E6:E8,"<>Loose",I6:I8)' in ovs_ws["K10"].value

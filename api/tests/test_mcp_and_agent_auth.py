@@ -604,6 +604,71 @@ def test_mcp_protocol_full_operational_workflow(settings_factory, tmp_path: Path
         assert not l_out_ok["isError"]
         assert client.get(f"/api/products/{loose_prod['id']}").json()["loose_qty"] == 45
 
+        # Carton dimensions MCP workflow: create_product with dims -> stock_in -> dim-only batch_edit
+        cp_dim, cp_dim_c = call(
+            "create_product",
+            {
+                "category_id": child["id"],
+                "warehouse_id": wh["id"],
+                "unit": "pcs",
+                "packagings": [
+                    {
+                        "stock_unit_type": "carton",
+                        "packing_qty": 24,
+                        "carton_length_cm": "48",
+                        "carton_width_cm": "38",
+                        "carton_height_cm": "28",
+                    }
+                ],
+                "dry_run": False,
+            },
+        )
+        assert not cp_dim["isError"], cp_dim_c
+        dim_prod = json.loads(cp_dim_c[0]["text"])["product"]
+        assert dim_prod["packagings"][0]["carton_length_cm"] == "48.00"
+
+        dim_in_prev, dim_in_prev_c = call(
+            "stock_in",
+            {"product_code": dim_prod["product_code"], "quantity": 3},
+        )
+        dim_in_data = json.loads(dim_in_prev_c[0]["text"])
+        dim_in_ok, _ = call(
+            "stock_in",
+            {
+                "product_code": dim_prod["product_code"],
+                "quantity": 3,
+                "expected_carton_count": dim_in_data["expected_carton_count"],
+                "idempotency_key": dim_in_data["idempotency_key"],
+                "dry_run": False,
+            },
+        )
+        assert not dim_in_ok["isError"]
+
+        dim_edit, dim_edit_c = call(
+            "batch_edit_products",
+            {
+                "items": [
+                    {
+                        "product_code": dim_prod["product_code"],
+                        "packagings": [
+                            {
+                                "id": dim_prod["packagings"][0]["id"],
+                                "carton_length_cm": "50.5",
+                                "carton_width_cm": "40",
+                                "carton_height_cm": "30",
+                            }
+                        ],
+                    }
+                ],
+                "confirm_stocked_packing": False,
+                "dry_run": False,
+            },
+        )
+        assert not dim_edit["isError"], dim_edit_c
+        assert json.loads(dim_edit_c[0]["text"])["result"] == {"updated_count": 1}
+        reloaded_dim = client.get(f"/api/products/{dim_prod['id']}").json()
+        assert reloaded_dim["packagings"][0]["carton_length_cm"] == "50.50"
+
 
 def test_mcp_stdio_subprocess_smoke() -> None:
     script = Path(__file__).resolve().parents[1] / "scripts" / "inventory_mcp.py"

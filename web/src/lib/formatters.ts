@@ -93,6 +93,61 @@ export function formatPackagingLabel(
   return `${packingQty}${unit ? ` ${unit}` : ""}/箱`;
 }
 
+export function formatDimensionValue(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") {
+    return "";
+  }
+  const text = String(value).trim();
+  if (!text) {
+    return "";
+  }
+  const num = Number(text);
+  if (!Number.isFinite(num)) {
+    return text;
+  }
+  return text.includes(".") ? text.replace(/\.?0+$/, "") : text;
+}
+
+export function formatCartonDimensions(
+  pkg: {
+    stock_unit_type?: StockUnitType;
+    carton_length_cm?: string | number | null;
+    carton_width_cm?: string | number | null;
+    carton_height_cm?: string | number | null;
+  },
+  options: { includeUnit?: boolean } = {},
+): string | null {
+  if (pkg.stock_unit_type === "loose") {
+    return null;
+  }
+  const l = formatDimensionValue(pkg.carton_length_cm);
+  const w = formatDimensionValue(pkg.carton_width_cm);
+  const h = formatDimensionValue(pkg.carton_height_cm);
+  if (!l || !w || !h) {
+    return null;
+  }
+  const suffix = options.includeUnit === false ? "" : "cm";
+  return `${l}×${w}×${h}${suffix}`;
+}
+
+export function formatCartonCbm(pkg: {
+  stock_unit_type?: StockUnitType;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
+}): string | null {
+  if (pkg.stock_unit_type === "loose") {
+    return null;
+  }
+  const l = Number(pkg.carton_length_cm);
+  const w = Number(pkg.carton_width_cm);
+  const h = Number(pkg.carton_height_cm);
+  if (!Number.isFinite(l) || !Number.isFinite(w) || !Number.isFinite(h) || l <= 0 || w <= 0 || h <= 0) {
+    return null;
+  }
+  return `${((l * w * h) / 1_000_000).toFixed(4)} m³`;
+}
+
 export function getMovementLabel(type: MovementType): string {
   if (type === "IN") {
     return "入库";

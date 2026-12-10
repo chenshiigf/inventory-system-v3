@@ -3,6 +3,9 @@ import test from "node:test";
 
 import {
   formatBeijingTime,
+  formatCartonCbm,
+  formatCartonDimensions,
+  formatDimensionValue,
   formatMovementQuantity,
   formatPackagingLabel,
   formatStockCount,
@@ -336,4 +339,141 @@ test("loose-piece formatters, page edit skip, and visual outbound loose matching
     outboundCartons: 50,
     afterCartons: -10,
   });
+});
+
+test("carton dimension formatters and page-edit preparation", () => {
+  assert.equal(formatDimensionValue("50.00"), "50");
+  assert.equal(formatDimensionValue("45.50"), "45.5");
+  assert.equal(
+    formatCartonDimensions({
+      stock_unit_type: "carton",
+      carton_length_cm: "50.00",
+      carton_width_cm: "40.50",
+      carton_height_cm: 30,
+    }),
+    "50×40.5×30cm",
+  );
+  assert.equal(
+    formatCartonDimensions(
+      {
+        stock_unit_type: "carton",
+        carton_length_cm: "50.00",
+        carton_width_cm: "40",
+        carton_height_cm: "30",
+      },
+      { includeUnit: false },
+    ),
+    "50×40×30",
+  );
+  assert.equal(
+    formatCartonDimensions({
+      stock_unit_type: "loose",
+      carton_length_cm: "50",
+      carton_width_cm: "40",
+      carton_height_cm: "30",
+    }),
+    null,
+  );
+  assert.equal(
+    formatCartonCbm({
+      stock_unit_type: "carton",
+      carton_length_cm: "50",
+      carton_width_cm: "40",
+      carton_height_cm: "30",
+    }),
+    "0.0600 m³",
+  );
+
+  const products = [
+    {
+      id: 30,
+      category_id: 2,
+      warehouse_id: 1,
+      product_code: "261230",
+      original_product_code: null,
+      is_active: true,
+      image_path: null,
+      size: "20cm",
+      unit: "pcs",
+      price: "10.00",
+      remark: null,
+      total_carton_count: 5,
+      created_at: "2026-12-04T01:00:00",
+      updated_at: "2026-12-04T02:00:00",
+      packagings: [
+        {
+          id: 401,
+          stock_unit_type: "carton",
+          packing_qty: 24,
+          carton_count: 5,
+          carton_length_cm: "50.00",
+          carton_width_cm: "40.00",
+          carton_height_cm: "30.00",
+          sort_order: 0,
+        },
+      ],
+    },
+  ];
+
+  // Unchanged numeric values (50 vs 50.00) produce no diff
+  const noDiff = prepareProductPageEdit(products, {
+    30: {
+      cartonDimensions: {
+        401: { length: "50", width: "40", height: "30" },
+      },
+    },
+  });
+  assert.equal(noDiff.error, null);
+  assert.equal(noDiff.items.length, 0);
+
+  // Dimension-only edit on stocked row does NOT require stockedPacking confirmation
+  const dimOnly = prepareProductPageEdit(products, {
+    30: {
+      cartonDimensions: {
+        401: { length: "52.5", width: "41", height: "31" },
+      },
+    },
+  });
+  assert.equal(dimOnly.error, null);
+  assert.equal(dimOnly.stockedPacking, false);
+  assert.deepEqual(dimOnly.items[0].packagings, [
+    {
+      id: 401,
+      carton_length_cm: "52.5",
+      carton_width_cm: "41",
+      carton_height_cm: "31",
+    },
+  ]);
+
+  // Partial dimension input returns clear error
+  const partialDim = prepareProductPageEdit(products, {
+    30: {
+      cartonDimensions: {
+        401: { length: "50", width: "", height: "30" },
+      },
+    },
+  });
+  assert.ok(partialDim.error && partialDim.error.includes("同时填写"));
+
+  // Combined packing_qty + clear dimensions merges into one item and sets stockedPacking
+  const combined = prepareProductPageEdit(products, {
+    30: {
+      packingQuantities: { 401: "30" },
+      cartonDimensions: {
+        401: { length: "", width: "", height: "" },
+      },
+    },
+  });
+  assert.equal(combined.error, null);
+  assert.equal(combined.stockedPacking, true);
+  assert.deepEqual(combined.items[0].packagings, [
+    {
+      id: 401,
+      previous_packing_qty: 24,
+      packing_qty: 30,
+      carton_length_cm: null,
+      carton_width_cm: null,
+      carton_height_cm: null,
+    },
+  ]);
 });

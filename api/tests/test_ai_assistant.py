@@ -241,7 +241,16 @@ def test_ai_read_only_tools_multi_round(settings_factory) -> None:
         assert ref["image_path"] == "products/0123456789abcdef0123456789abcdef.webp"
         assert ref["warehouse_name"] == "一号仓"
         assert ref["category_name"] == "厨房用品 / 盘子"
-        assert ref["packagings"] == [{"packing_qty": 24, "carton_count": 10}]
+        assert ref["packagings"] == [
+            {
+                "stock_unit_type": "carton",
+                "packing_qty": 24,
+                "carton_count": 10,
+                "carton_length_cm": None,
+                "carton_width_cm": None,
+                "carton_height_cm": None,
+            }
+        ]
 
 
 def test_ai_all_eight_write_proposals_and_confirm_flows(settings_factory) -> None:
@@ -636,3 +645,53 @@ def test_ai_loose_stock_proposals_and_confirm(settings_factory) -> None:
         assert c5.status_code == 200
         assert c5.json()["result"] == {"movement_count": 1, "total_cartons": 0, "total_loose_qty": 10}
         assert authed.get(f"/api/products/{p_id}").json()["loose_qty"] == 35
+
+        # 6. Create carton product with outer carton dimensions, then update dimensions via AI
+        queued_calls.append(
+            (
+                "propose_create_product",
+                {
+                    "category_id": seed["child_cat1"]["id"],
+                    "warehouse_id": seed["wh1"]["id"],
+                    "unit": "pcs",
+                    "packing_qtys": [24],
+                    "carton_length_cm": "50",
+                    "carton_width_cm": "40",
+                    "carton_height_cm": "30",
+                },
+            )
+        )
+        r6 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "建带外箱尺寸款"}]})
+        card6 = r6.json()["pending_actions"][0]
+        assert "50×40×30 cm" in " ".join(card6["summary_lines"])
+        c6 = authed.post("/api/ai/actions/confirm", json={"action_token": card6["action_token"]})
+        assert c6.status_code == 200
+        dim_prod_id = c6.json()["result"]["product_id"]
+        dim_prod_code = c6.json()["result"]["product_code"]
+        assert authed.get(f"/api/products/{dim_prod_id}").json()["packagings"][0]["carton_length_cm"] == "50.00"
+
+        queued_calls.append(
+            (
+                "propose_update_product",
+                {
+                    "product_code": dim_prod_code,
+                    "packaging_dimensions": [
+                        {
+                            "packing_qty": 24,
+                            "carton_length_cm": "52.5",
+                            "carton_width_cm": "41",
+                            "carton_height_cm": "32",
+                        }
+                    ],
+                },
+            )
+        )
+        r7 = authed.post("/api/ai/chat", json={"messages": [{"role": "user", "content": "改外箱尺寸"}]})
+        card7 = r7.json()["pending_actions"][0]
+        assert "50×40×30 cm → 52.5×41×32 cm" in " ".join(card7["summary_lines"])
+        c7 = authed.post("/api/ai/actions/confirm", json={"action_token": card7["action_token"]})
+        assert c7.status_code == 200
+        updated_pkg = authed.get(f"/api/products/{dim_prod_id}").json()["packagings"][0]
+        assert updated_pkg["carton_length_cm"] == "52.50"
+        assert updated_pkg["carton_width_cm"] == "41.00"
+        assert updated_pkg["carton_height_cm"] == "32.00"

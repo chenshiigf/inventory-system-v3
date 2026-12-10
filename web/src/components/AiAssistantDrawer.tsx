@@ -21,7 +21,12 @@ import {
   type AiToolTrace,
 } from "@/api/ai";
 import ProductImageThumb from "@/components/ProductImageThumb";
-import { formatPackagingLabel, formatPrice, formatStockCount } from "@/lib/formatters";
+import {
+  formatCartonDimensions,
+  formatPackagingLabel,
+  formatPrice,
+  formatStockCount,
+} from "@/lib/formatters";
 
 const STORAGE_KEY = "inventory_v3_ai_chat_v1";
 const MAX_HISTORY_MESSAGES = 30;
@@ -434,21 +439,26 @@ export default function AiAssistantDrawer({
                         {prod.price !== null && <span>· {formatPrice(prod.price)}</span>}
                       </div>
                       <div className="ai-product-card-pkgs">
-                        {prod.packagings.map((pkg, idx) => (
-                          <Tag
-                            key={idx}
-                            bordered={false}
-                            color={pkg.stock_unit_type === "loose" ? "cyan" : undefined}
-                            style={{ marginInlineEnd: 0 }}
-                          >
-                            {formatPackagingLabel(
-                              pkg.packing_qty,
-                              prod.unit,
-                              pkg.stock_unit_type ?? "carton",
-                            )}{" "}
-                            · {formatStockCount(pkg.carton_count, pkg.stock_unit_type, prod.unit)}
-                          </Tag>
-                        ))}
+                        {prod.packagings.map((pkg, idx) => {
+                          const dimText = formatCartonDimensions(pkg);
+                          return (
+                            <Tag
+                              key={idx}
+                              bordered={false}
+                              color={pkg.stock_unit_type === "loose" ? "cyan" : undefined}
+                              style={{ marginInlineEnd: 0 }}
+                            >
+                              {formatPackagingLabel(
+                                pkg.packing_qty,
+                                prod.unit,
+                                pkg.stock_unit_type ?? "carton",
+                              )}
+                              {dimText ? ` · ${dimText}` : ""}
+                              {" · "}
+                              {formatStockCount(pkg.carton_count, pkg.stock_unit_type, prod.unit)}
+                            </Tag>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>

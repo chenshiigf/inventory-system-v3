@@ -31,7 +31,12 @@ import { useNavigate } from "react-router-dom";
 import * as api from "@/api/inventory";
 import StockRangeFilter from "@/components/products/StockRangeFilter";
 import { buildCategoryCascaderOptions, findCategoryPath } from "@/lib/categories";
-import { formatPackagingLabel, formatPrice, formatStockCount } from "@/lib/formatters";
+import {
+  formatCartonDimensions,
+  formatPackagingLabel,
+  formatPrice,
+  formatStockCount,
+} from "@/lib/formatters";
 import type {
   CategoryTreeNode,
   DataExportSummary,
@@ -371,25 +376,30 @@ export default function ImportExportPage() {
           "—"
         ) : (
           <Space size={[4, 4]} wrap>
-            {record.packagings.map((pkg, idx) => (
-              <Tag
-                key={idx}
-                color={
-                  pkg.stock_unit_type === "loose"
-                    ? "cyan"
-                    : pkg.carton_count > 0
-                      ? "blue"
-                      : "default"
-                }
-              >
-                {formatPackagingLabel(
-                  pkg.packing_qty,
-                  record.unit,
-                  pkg.stock_unit_type ?? "carton",
-                )}{" "}
-                · 期初 {formatStockCount(pkg.carton_count, pkg.stock_unit_type, record.unit)}
-              </Tag>
-            ))}
+            {record.packagings.map((pkg, idx) => {
+              const dimText = formatCartonDimensions(pkg);
+              return (
+                <Tag
+                  key={idx}
+                  color={
+                    pkg.stock_unit_type === "loose"
+                      ? "cyan"
+                      : pkg.carton_count > 0
+                        ? "blue"
+                        : "default"
+                  }
+                >
+                  {formatPackagingLabel(
+                    pkg.packing_qty,
+                    record.unit,
+                    pkg.stock_unit_type ?? "carton",
+                  )}
+                  {dimText ? ` · 外箱 ${dimText}` : ""}
+                  {" · "}
+                  期初 {formatStockCount(pkg.carton_count, pkg.stock_unit_type, record.unit)}
+                </Tag>
+              );
+            })}
           </Space>
         ),
     },

@@ -76,8 +76,12 @@ class AiPendingActionRead(BaseModel):
 
 
 class AiProductCardPackagingRead(BaseModel):
+    stock_unit_type: Literal["carton", "loose"] = "carton"
     packing_qty: int | None
     carton_count: int
+    carton_length_cm: str | None = None
+    carton_width_cm: str | None = None
+    carton_height_cm: str | None = None
 
 
 class AiProductCardRead(BaseModel):
@@ -92,6 +96,7 @@ class AiProductCardRead(BaseModel):
     unit: str | None
     price: str | None
     total_carton_count: int
+    loose_qty: int = 0
     packagings: list[AiProductCardPackagingRead]
 
 

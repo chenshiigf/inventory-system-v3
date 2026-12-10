@@ -22,6 +22,7 @@ from app.schemas import (
     ProductBatchIdsRequest,
     ProductCreate,
     ProductPackagingCreate,
+    ProductPackagingUpdate,
     ProductUpdate,
     StockAdjustmentCreate,
     StockMovementCreate,
@@ -290,6 +291,33 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "items": {"type": ["integer", "null"], "minimum": 1},
                         "description": "各包装规格每箱装箱数；单包装留空可传 [null] 或省略；stock_unit_type=loose 时请省略。",
                     },
+                    "carton_length_cm": {
+                        "type": ["number", "string", "null"],
+                        "description": "单整箱建档时的外箱长(cm)，需与宽高同填或同空。",
+                    },
+                    "carton_width_cm": {
+                        "type": ["number", "string", "null"],
+                        "description": "单整箱建档时的外箱宽(cm)。",
+                    },
+                    "carton_height_cm": {
+                        "type": ["number", "string", "null"],
+                        "description": "单整箱建档时的外箱高(cm)。",
+                    },
+                    "packagings": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "stock_unit_type": {"type": "string", "enum": ["carton", "loose"]},
+                                "packing_qty": {"type": ["integer", "null"], "minimum": 1},
+                                "carton_length_cm": {"type": ["number", "string", "null"]},
+                                "carton_width_cm": {"type": ["number", "string", "null"]},
+                                "carton_height_cm": {"type": ["number", "string", "null"]},
+                            },
+                            "additionalProperties": False,
+                        },
+                        "description": "完整包装规格对象列表（可同时指定多个规格各自的外箱长宽高 cm）；传入时优先于 packing_qtys。",
+                    },
                 },
                 "required": ["category_id", "warehouse_id"],
                 "additionalProperties": False,
@@ -312,6 +340,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "unit": {"type": ["string", "null"], "enum": ["pcs", "set", None]},
                     "price": {"type": ["number", "string", "null"]},
                     "remark": {"type": ["string", "null"]},
+                    "packaging_dimensions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "packing_qty": {
+                                    "type": ["integer", "null"],
+                                    "minimum": 1,
+                                    "description": "整箱每箱装箱数；仅 1 个整箱规格时可省略。",
+                                },
+                                "carton_length_cm": {"type": ["number", "string", "null"]},
+                                "carton_width_cm": {"type": ["number", "string", "null"]},
+                                "carton_height_cm": {"type": ["number", "string", "null"]},
+                            },
+                            "required": ["carton_length_cm", "carton_width_cm", "carton_height_cm"],
+                            "additionalProperties": False,
+                        },
+                        "description": "修改或清空指定整箱规格的外箱长宽高（单位 cm；全部传 null 表示清空，散件不支持）。",
+                    },
                 },
                 "required": ["product_code"],
                 "additionalProperties": False,
@@ -416,6 +463,47 @@ def _parse_price(value: Any) -> Decimal | None:
     return parsed
 
 
+def _format_dim_str(value: Decimal | None) -> str | None:
+    if value is None:
+        return None
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _format_carton_size_text(
+    length_cm: Decimal | None,
+    width_cm: Decimal | None,
+    height_cm: Decimal | None,
+) -> str | None:
+    if length_cm is None or width_cm is None or height_cm is None:
+        return None
+    return f"{_format_dim_str(length_cm)}×{_format_dim_str(width_cm)}×{_format_dim_str(height_cm)} cm"
+
+
+def _parse_dimension_cm(value: Any, field_name: str) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise DomainError(f"{field_name} 不能为布尔值。", status_code=422)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+    elif isinstance(value, (int, float, Decimal)):
+        text = str(value)
+    else:
+        raise DomainError(f"{field_name} 格式无效。", status_code=422)
+    try:
+        parsed = Decimal(text)
+    except InvalidOperation as exc:
+        raise DomainError(f"{field_name} 格式无效。", status_code=422) from exc
+    if not parsed.is_finite() or parsed <= 0:
+        raise DomainError(f"{field_name} 必须是大于 0 的数字。", status_code=422)
+    return parsed
+
+
 def _format_validation_error(exc: ValidationError) -> str:
     messages = []
     for err in exc.errors():
@@ -517,6 +605,9 @@ def _serialize_product(
                 "stock_unit_type": pkg.stock_unit_type,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
+                "carton_length_cm": _format_dim_str(pkg.carton_length_cm),
+                "carton_width_cm": _format_dim_str(pkg.carton_width_cm),
+                "carton_height_cm": _format_dim_str(pkg.carton_height_cm),
             }
             for pkg in product.packagings
         ],
@@ -562,6 +653,9 @@ def _serialize_product_card(
                 "stock_unit_type": pkg.stock_unit_type,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
+                "carton_length_cm": _format_dim_str(pkg.carton_length_cm),
+                "carton_width_cm": _format_dim_str(pkg.carton_width_cm),
+                "carton_height_cm": _format_dim_str(pkg.carton_height_cm),
             }
             for pkg in product.packagings
         ],
@@ -614,11 +708,16 @@ def _load_products_by_codes(db: Session, product_codes: list[str]) -> list[Produ
 def _describe_packagings(product: Product) -> str:
     if not product.packagings:
         return "暂无包装规格"
-    parts = [
-        f"{_format_packaging_label(pkg.packing_qty, product.unit, pkg.stock_unit_type)}"
-        f"（当前 {pkg.carton_count} {_format_stock_unit(pkg.stock_unit_type, product.unit)}）"
-        for pkg in product.packagings
-    ]
+    parts = []
+    for pkg in product.packagings:
+        dim_text = _format_carton_size_text(
+            pkg.carton_length_cm, pkg.carton_width_cm, pkg.carton_height_cm
+        )
+        dim_suffix = f"，外箱 {dim_text}" if dim_text else ""
+        parts.append(
+            f"{_format_packaging_label(pkg.packing_qty, product.unit, pkg.stock_unit_type)}"
+            f"（当前 {pkg.carton_count} {_format_stock_unit(pkg.stock_unit_type, product.unit)}{dim_suffix}）"
+        )
     return "、".join(parts)
 
 
@@ -1267,20 +1366,70 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
     warehouse_id = _require_strict_int(args.get("warehouse_id"), "warehouse_id", minimum=1)
     stock_unit_type = _optional_stock_unit_type(args.get("stock_unit_type")) or "carton"
 
-    raw_packing_qtys = args.get("packing_qtys")
-    if stock_unit_type == "loose":
-        if raw_packing_qtys not in (None, [], [None]):
-            raise DomainError("散件商品建档不能填写装箱数 packing_qtys。", status_code=422)
-        packing_qtys: list[int | None] = [None]
-    elif raw_packing_qtys is None or raw_packing_qtys == []:
-        packing_qtys = [None]
+    raw_packagings = args.get("packagings")
+    packaging_inputs: list[ProductPackagingCreate] = []
+    if raw_packagings is not None:
+        if not isinstance(raw_packagings, list) or not raw_packagings:
+            raise DomainError("packagings 必须是非空数组。", status_code=422)
+        for idx, entry in enumerate(raw_packagings, start=1):
+            if not isinstance(entry, dict):
+                raise DomainError(f"第 {idx} 个包装规格必须是对象。", status_code=422)
+            unit_type = _optional_stock_unit_type(entry.get("stock_unit_type")) or "carton"
+            qty = _optional_strict_int(entry.get("packing_qty"), f"packagings[{idx}].packing_qty", minimum=1)
+            l_cm = _parse_dimension_cm(entry.get("carton_length_cm"), f"packagings[{idx}].carton_length_cm")
+            w_cm = _parse_dimension_cm(entry.get("carton_width_cm"), f"packagings[{idx}].carton_width_cm")
+            h_cm = _parse_dimension_cm(entry.get("carton_height_cm"), f"packagings[{idx}].carton_height_cm")
+            try:
+                packaging_inputs.append(
+                    ProductPackagingCreate(
+                        stock_unit_type=unit_type,  # type: ignore[arg-type]
+                        packing_qty=qty,
+                        carton_count=0,
+                        carton_length_cm=l_cm,
+                        carton_width_cm=w_cm,
+                        carton_height_cm=h_cm,
+                    )
+                )
+            except ValidationError as exc:
+                raise DomainError(_format_validation_error(exc), status_code=422) from exc
     else:
-        if not isinstance(raw_packing_qtys, list):
-            raise DomainError("packing_qtys 必须是数组。", status_code=422)
-        packing_qtys = [
-            _optional_strict_int(item, "packing_qtys[]", minimum=1)
-            for item in raw_packing_qtys
-        ]
+        raw_packing_qtys = args.get("packing_qtys")
+        if stock_unit_type == "loose":
+            if raw_packing_qtys not in (None, [], [None]):
+                raise DomainError("散件商品建档不能填写装箱数 packing_qtys。", status_code=422)
+            packing_qtys: list[int | None] = [None]
+        elif raw_packing_qtys is None or raw_packing_qtys == []:
+            packing_qtys = [None]
+        else:
+            if not isinstance(raw_packing_qtys, list):
+                raise DomainError("packing_qtys 必须是数组。", status_code=422)
+            packing_qtys = [
+                _optional_strict_int(item, "packing_qtys[]", minimum=1)
+                for item in raw_packing_qtys
+            ]
+
+        top_dims = (
+            _parse_dimension_cm(args.get("carton_length_cm"), "carton_length_cm"),
+            _parse_dimension_cm(args.get("carton_width_cm"), "carton_width_cm"),
+            _parse_dimension_cm(args.get("carton_height_cm"), "carton_height_cm"),
+        )
+        if any(v is not None for v in top_dims) and len(packing_qtys) > 1:
+            raise DomainError("多包装建档同时设置外箱尺寸时，请使用 packagings 对象数组。", status_code=422)
+
+        for qty in packing_qtys:
+            try:
+                packaging_inputs.append(
+                    ProductPackagingCreate(
+                        stock_unit_type=stock_unit_type,  # type: ignore[arg-type]
+                        packing_qty=qty,
+                        carton_count=0,
+                        carton_length_cm=top_dims[0],
+                        carton_width_cm=top_dims[1],
+                        carton_height_cm=top_dims[2],
+                    )
+                )
+            except ValidationError as exc:
+                raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
     price_val = _parse_price(args.get("price"))
     try:
@@ -1292,14 +1441,7 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
             unit=args.get("unit"),
             price=price_val,
             remark=args.get("remark"),
-            packagings=[
-                ProductPackagingCreate(
-                    stock_unit_type=stock_unit_type,  # type: ignore[arg-type]
-                    packing_qty=qty,
-                    carton_count=0,
-                )
-                for qty in packing_qtys
-            ],
+            packagings=packaging_inputs,
         )
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
@@ -1307,11 +1449,16 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
     category_label = _category_display_name(db, validated.category_id)
     warehouse_label = _warehouse_display_name(db, validated.warehouse_id)
 
-    pkg_text = "、".join(
-        _format_packaging_label(pkg.packing_qty, validated.unit, pkg.stock_unit_type)
-        for pkg in validated.packagings
-    )
-    init_unit = _format_stock_unit(stock_unit_type, validated.unit)
+    pkg_parts: list[str] = []
+    for pkg in validated.packagings:
+        base_label = _format_packaging_label(pkg.packing_qty, validated.unit, pkg.stock_unit_type)
+        dim_text = _format_carton_size_text(
+            pkg.carton_length_cm, pkg.carton_width_cm, pkg.carton_height_cm
+        )
+        pkg_parts.append(f"{base_label}（外箱 {dim_text}）" if dim_text else base_label)
+    pkg_text = "、".join(pkg_parts)
+    has_only_loose = all(pkg.stock_unit_type == "loose" for pkg in validated.packagings)
+    init_unit = _format_stock_unit("loose" if has_only_loose else "carton", validated.unit)
     lines = [
         f"仓库：{warehouse_label}",
         f"分类：{category_label}",
@@ -1343,8 +1490,18 @@ def _propose_create_product(db: Session, args: dict[str, Any]) -> ActionProposal
             "unit": validated.unit,
             "price": str(validated.price) if validated.price is not None else None,
             "remark": validated.remark,
-            "stock_unit_type": stock_unit_type,
+            "stock_unit_type": validated.packagings[0].stock_unit_type,
             "packing_qtys": [pkg.packing_qty for pkg in validated.packagings],
+            "packagings": [
+                {
+                    "stock_unit_type": pkg.stock_unit_type,
+                    "packing_qty": pkg.packing_qty,
+                    "carton_length_cm": _format_dim_str(pkg.carton_length_cm),
+                    "carton_width_cm": _format_dim_str(pkg.carton_width_cm),
+                    "carton_height_cm": _format_dim_str(pkg.carton_height_cm),
+                }
+                for pkg in validated.packagings
+            ],
         },
         snapshots=[],
     )
@@ -1375,48 +1532,140 @@ def _propose_update_product(db: Session, args: dict[str, Any]) -> ActionProposal
         else:
             raw_updates[key] = val
 
-    if not raw_updates:
+    raw_pkg_dims = args.get("packaging_dimensions")
+    if not raw_updates and raw_pkg_dims is None:
         raise DomainError("请至少指定一个要修改的字段。", status_code=422)
 
     try:
-        validated = ProductUpdate(**raw_updates)
+        validated = ProductUpdate(**raw_updates) if raw_updates else None
     except ValidationError as exc:
         raise DomainError(_format_validation_error(exc), status_code=422) from exc
 
     diff_lines: list[str] = []
     effective_payload: dict[str, Any] = {}
 
-    if "category_id" in raw_updates and validated.category_id is not None:
-        new_cat_label = _category_display_name(db, validated.category_id)
-        if validated.category_id != product.category_id:
-            old_cat_label = product.category_name or "未分类"
-            diff_lines.append(f"分类：{old_cat_label} → {new_cat_label}")
-            effective_payload["category_id"] = validated.category_id
+    if validated is not None:
+        if "category_id" in raw_updates and validated.category_id is not None:
+            new_cat_label = _category_display_name(db, validated.category_id)
+            if validated.category_id != product.category_id:
+                old_cat_label = product.category_name or "未分类"
+                diff_lines.append(f"分类：{old_cat_label} → {new_cat_label}")
+                effective_payload["category_id"] = validated.category_id
 
-    if "warehouse_id" in raw_updates and validated.warehouse_id is not None:
-        new_wh_label = _warehouse_display_name(db, validated.warehouse_id)
-        if validated.warehouse_id != product.warehouse_id:
-            old_wh_label = product.warehouse_name or "未指定"
-            diff_lines.append(f"仓库：{old_wh_label} → {new_wh_label}")
-            effective_payload["warehouse_id"] = validated.warehouse_id
+        if "warehouse_id" in raw_updates and validated.warehouse_id is not None:
+            new_wh_label = _warehouse_display_name(db, validated.warehouse_id)
+            if validated.warehouse_id != product.warehouse_id:
+                old_wh_label = product.warehouse_name or "未指定"
+                diff_lines.append(f"仓库：{old_wh_label} → {new_wh_label}")
+                effective_payload["warehouse_id"] = validated.warehouse_id
 
-    simple_labels = {
-        "original_product_code": "原货号",
-        "size": "尺寸",
-        "unit": "单位",
-        "price": "单价",
-        "remark": "备注",
-    }
-    for key, label in simple_labels.items():
-        if key not in raw_updates:
-            continue
-        new_val = getattr(validated, key)
-        old_val = getattr(product, key)
-        if new_val != old_val:
-            old_str = str(old_val) if old_val not in (None, "") else "（空）"
-            new_str = str(new_val) if new_val not in (None, "") else "（空）"
-            diff_lines.append(f"{label}：{old_str} → {new_str}")
-            effective_payload[key] = str(new_val) if isinstance(new_val, Decimal) else new_val
+        simple_labels = {
+            "original_product_code": "原货号",
+            "size": "尺寸",
+            "unit": "单位",
+            "price": "单价",
+            "remark": "备注",
+        }
+        for key, label in simple_labels.items():
+            if key not in raw_updates:
+                continue
+            new_val = getattr(validated, key)
+            old_val = getattr(product, key)
+            if new_val != old_val:
+                old_str = str(old_val) if old_val not in (None, "") else "（空）"
+                new_str = str(new_val) if new_val not in (None, "") else "（空）"
+                diff_lines.append(f"{label}：{old_str} → {new_str}")
+                effective_payload[key] = str(new_val) if isinstance(new_val, Decimal) else new_val
+
+    if raw_pkg_dims is not None:
+        if not isinstance(raw_pkg_dims, list) or not raw_pkg_dims:
+            raise DomainError("packaging_dimensions 必须是非空数组。", status_code=422)
+        carton_rows = [row for row in product.packagings if row.stock_unit_type == "carton"]
+        if not carton_rows:
+            raise DomainError("该商品没有整箱包装规格，无法设置外箱尺寸。", status_code=422)
+
+        dims_by_id: dict[int, tuple[Decimal | None, Decimal | None, Decimal | None]] = {
+            row.id: (row.carton_length_cm, row.carton_width_cm, row.carton_height_cm)
+            for row in product.packagings
+        }
+        updated_ids: set[int] = set()
+        dims_changed = False
+        for idx, entry in enumerate(raw_pkg_dims, start=1):
+            if not isinstance(entry, dict):
+                raise DomainError(f"packaging_dimensions[{idx}] 必须是对象。", status_code=422)
+            if "packing_qty" in entry:
+                target_qty = _optional_strict_int(
+                    entry.get("packing_qty"), f"packaging_dimensions[{idx}].packing_qty", minimum=1
+                )
+                target_row = next((row for row in carton_rows if row.packing_qty == target_qty), None)
+                if target_row is None:
+                    raise DomainError(
+                        f"商品 {_format_product_label(product)} 不存在装箱数为 {target_qty} 的整箱规格。可选规格：{_describe_packagings(product)}",
+                        status_code=422,
+                    )
+            else:
+                if len(carton_rows) > 1:
+                    raise DomainError(
+                        f"商品 {_format_product_label(product)} 有多个整箱规格，请指定 packing_qty。可选规格：{_describe_packagings(product)}",
+                        status_code=422,
+                    )
+                target_row = carton_rows[0]
+
+            if target_row.id in updated_ids:
+                raise DomainError("packaging_dimensions 中包含重复的包装规格。", status_code=422)
+            updated_ids.add(target_row.id)
+
+            l_cm = _parse_dimension_cm(
+                entry.get("carton_length_cm"), f"packaging_dimensions[{idx}].carton_length_cm"
+            )
+            w_cm = _parse_dimension_cm(
+                entry.get("carton_width_cm"), f"packaging_dimensions[{idx}].carton_width_cm"
+            )
+            h_cm = _parse_dimension_cm(
+                entry.get("carton_height_cm"), f"packaging_dimensions[{idx}].carton_height_cm"
+            )
+            next_dims = (l_cm, w_cm, h_cm)
+            if any(v is not None for v in next_dims) and any(v is None for v in next_dims):
+                raise DomainError("外箱长、宽、高需同时填写或同时留空。", status_code=422)
+
+            old_dims = dims_by_id[target_row.id]
+            if next_dims != old_dims:
+                pkg_label = _format_packaging_label(
+                    target_row.packing_qty, product.unit, target_row.stock_unit_type
+                )
+                old_str = _format_carton_size_text(*old_dims) or "（空）"
+                new_str = _format_carton_size_text(*next_dims) or "（空）"
+                diff_lines.append(f"外箱尺寸（{pkg_label}）：{old_str} → {new_str}")
+                dims_by_id[target_row.id] = next_dims
+                dims_changed = True
+
+        if dims_changed:
+            packaging_payload = [
+                ProductPackagingUpdate(
+                    id=row.id,
+                    stock_unit_type=row.stock_unit_type,  # type: ignore[arg-type]
+                    packing_qty=row.packing_qty,
+                    carton_length_cm=dims_by_id[row.id][0],
+                    carton_width_cm=dims_by_id[row.id][1],
+                    carton_height_cm=dims_by_id[row.id][2],
+                )
+                for row in product.packagings
+            ]
+            try:
+                ProductUpdate(packagings=packaging_payload)
+            except ValidationError as exc:
+                raise DomainError(_format_validation_error(exc), status_code=422) from exc
+            effective_payload["packagings"] = [
+                {
+                    "id": row.id,
+                    "stock_unit_type": row.stock_unit_type,
+                    "packing_qty": row.packing_qty,
+                    "carton_length_cm": _format_dim_str(dims_by_id[row.id][0]),
+                    "carton_width_cm": _format_dim_str(dims_by_id[row.id][1]),
+                    "carton_height_cm": _format_dim_str(dims_by_id[row.id][2]),
+                }
+                for row in product.packagings
+            ]
 
     if not effective_payload:
         raise DomainError("修改后的字段值与当前商品资料一致，无需更新。", status_code=409)
@@ -1620,7 +1869,28 @@ def commit_action(
         return summary, result.model_dump()
 
     if action_type == "create_product":
-        unit_type = payload.get("stock_unit_type", "carton")
+        if payload.get("packagings"):
+            packaging_creates = [
+                ProductPackagingCreate(
+                    stock_unit_type=item.get("stock_unit_type", "carton"),
+                    packing_qty=item.get("packing_qty"),
+                    carton_count=0,
+                    carton_length_cm=item.get("carton_length_cm"),
+                    carton_width_cm=item.get("carton_width_cm"),
+                    carton_height_cm=item.get("carton_height_cm"),
+                )
+                for item in payload["packagings"]
+            ]
+        else:
+            unit_type = payload.get("stock_unit_type", "carton")
+            packaging_creates = [
+                ProductPackagingCreate(
+                    stock_unit_type=unit_type,
+                    packing_qty=qty,
+                    carton_count=0,
+                )
+                for qty in payload["packing_qtys"]
+            ]
         created = product_service.create_product(
             db,
             ProductCreate(
@@ -1631,14 +1901,7 @@ def commit_action(
                 unit=payload.get("unit"),
                 price=Decimal(payload["price"]) if payload.get("price") is not None else None,
                 remark=payload.get("remark"),
-                packagings=[
-                    ProductPackagingCreate(
-                        stock_unit_type=unit_type,
-                        packing_qty=qty,
-                        carton_count=0,
-                    )
-                    for qty in payload["packing_qtys"]
-                ],
+                packagings=packaging_creates,
             ),
         )
         summary = f"已新建商品：{created.product_code}（ID {created.id}）"

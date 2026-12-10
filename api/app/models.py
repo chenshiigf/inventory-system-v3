@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import (
     Boolean,
@@ -190,6 +190,22 @@ class ProductPackaging(Base):
             "sort_order >= 0",
             name="ck_product_packagings_sort_order_nonnegative",
         ),
+        CheckConstraint(
+            "(carton_length_cm IS NULL OR carton_length_cm > 0) "
+            "AND (carton_width_cm IS NULL OR carton_width_cm > 0) "
+            "AND (carton_height_cm IS NULL OR carton_height_cm > 0)",
+            name="ck_product_packagings_carton_dims_positive",
+        ),
+        CheckConstraint(
+            "(carton_length_cm IS NULL AND carton_width_cm IS NULL AND carton_height_cm IS NULL) "
+            "OR (carton_length_cm IS NOT NULL AND carton_width_cm IS NOT NULL AND carton_height_cm IS NOT NULL)",
+            name="ck_product_packagings_carton_dims_complete",
+        ),
+        CheckConstraint(
+            "stock_unit_type = 'carton' OR "
+            "(carton_length_cm IS NULL AND carton_width_cm IS NULL AND carton_height_cm IS NULL)",
+            name="ck_product_packagings_loose_carton_dims_null",
+        ),
         UniqueConstraint(
             "product_id",
             "packing_qty",
@@ -221,6 +237,15 @@ class ProductPackaging(Base):
     packing_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Stores box count when stock_unit_type == 'carton', or loose pcs/set count when 'loose'.
     carton_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    carton_length_cm: Mapped[Decimal | None] = mapped_column(
+        Numeric(8, 2, asdecimal=True), nullable=True
+    )
+    carton_width_cm: Mapped[Decimal | None] = mapped_column(
+        Numeric(8, 2, asdecimal=True), nullable=True
+    )
+    carton_height_cm: Mapped[Decimal | None] = mapped_column(
+        Numeric(8, 2, asdecimal=True), nullable=True
+    )
     sort_order: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
@@ -230,6 +255,21 @@ class ProductPackaging(Base):
     )
 
     product: Mapped[Product] = relationship(back_populates="packagings")
+
+    @property
+    def carton_cbm(self) -> Decimal | None:
+        if (
+            self.carton_length_cm is None
+            or self.carton_width_cm is None
+            or self.carton_height_cm is None
+        ):
+            return None
+        return (
+            self.carton_length_cm
+            * self.carton_width_cm
+            * self.carton_height_cm
+            / Decimal("1000000")
+        ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
 class InventoryMovement(Base):

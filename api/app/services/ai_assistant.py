@@ -179,7 +179,7 @@ def _build_system_prompt() -> str:
         f"当前北京时间：{now_beijing.strftime('%Y-%m-%d %H:%M')}（{weekday}）。\n"
         "核心业务规则：\n"
         "1. 商品统一通过系统编号 product_code（如 250001、261201）唯一标识，多包装规格通过 packing_qty（每箱装箱数）区分；严禁猜测或编造任何编号、仓库或分类名称。\n"
-        "2. 商品必须归属「二级分类」（不能直接挂在一级分类下）和某个「仓库」，库存支持「整箱规格（stock_unit_type='carton'，按箱记账）」和「散件规格（stock_unit_type='loose'，按 pcs/set 个数记账）」，同一商品可同时持有整箱与散件；按个数/散件入出库或盘点时须传 stock_unit_type='loose'（不要填 packing_qty）。\n"
+        "2. 商品必须归属「二级分类」（不能直接挂在一级分类下）和某个「仓库」，库存支持「整箱规格（stock_unit_type='carton'，按箱记账）」和「散件规格（stock_unit_type='loose'，按 pcs/set 个数记账）」，同一商品可同时持有整箱与散件；按个数/散件入出库或盘点时须传 stock_unit_type='loose'（不要填 packing_qty）。每个整箱规格可单独记录外箱长宽高（carton_length_cm / carton_width_cm / carton_height_cm，单位 cm，需三者同填或同空，散件无外箱尺寸）。\n"
         "3. 严禁编造或猜测任何字段：仓库名、分类名必须直接取工具返回的 warehouse_name 和 category_name；若信息缺失或不确定，必须先调用只读工具查询后再回答或操作。\n"
         "4. 所有写操作（propose_* 工具）都只会生成待确认卡片，不会直接改动数据库。只要目标商品、包装规格（单包装可省略）和数量已经明确，必须在同一轮直接调用对应的 propose_* 工具生成卡片，严禁只口头回复「我将为您生成卡片」却不调用工具；若货号匹配多个商品、多包装未指明或参数不明确，必须先向用户确认。\n"
         "5. 回复使用简洁自然的纯文本（可用「- 」或数字换行分段），不要使用 Markdown 标记（如 **、``、#）。\n"

@@ -41,7 +41,14 @@ import {
   buildCategoryCascaderOptions,
   findCategoryPath,
 } from "@/lib/categories";
-import { formatPackagingLabel, formatPrice, formatStockCount } from "@/lib/formatters";
+import {
+  formatCartonCbm,
+  formatCartonDimensions,
+  formatDimensionValue,
+  formatPackagingLabel,
+  formatPrice,
+  formatStockCount,
+} from "@/lib/formatters";
 import {
   buildProductListHref,
   buildProductListQuery,
@@ -58,6 +65,7 @@ import {
 import type {
   CategoryTreeNode,
   Product,
+  ProductPackaging,
   ProductQuoteExportPayload,
   ProductStatus,
   ProductUnit,
@@ -280,6 +288,35 @@ export default function ProductsPage() {
           packingQuantities: {
             ...(current.packingQuantities ?? {}),
             [packagingId]: value,
+          },
+        },
+      };
+    });
+  }
+
+  function updateCartonDimDraft(
+    productId: number,
+    pkg: ProductPackaging,
+    field: "length" | "width" | "height",
+    value: string,
+  ) {
+    setPageDrafts((prev) => {
+      const current = prev[productId] ?? {};
+      const existingDim = current.cartonDimensions?.[pkg.id] ?? {
+        length: formatDimensionValue(pkg.carton_length_cm),
+        width: formatDimensionValue(pkg.carton_width_cm),
+        height: formatDimensionValue(pkg.carton_height_cm),
+      };
+      return {
+        ...prev,
+        [productId]: {
+          ...current,
+          cartonDimensions: {
+            ...(current.cartonDimensions ?? {}),
+            [pkg.id]: {
+              ...existingDim,
+              [field]: value,
+            },
           },
         },
       };
@@ -768,6 +805,117 @@ export default function ProductsPage() {
         ) : (
           formatPrice(record.price)
         ),
+    },
+    {
+      title: "外箱尺寸",
+      key: "carton_dimensions",
+      width: pageEditMode ? 196 : 138,
+      align: "center",
+      render: (_v, record) => {
+        const cartonPkgs = record.packagings.filter(
+          (p) => (p.stock_unit_type ?? "carton") === "carton",
+        );
+        if (pageEditMode) {
+          return (
+            <div className="packaging-stack">
+              {record.packagings.map((pkg) => {
+                if (pkg.stock_unit_type === "loose") {
+                  return (
+                    <span key={pkg.id} style={{ color: "#9aa4b4", fontSize: 12, lineHeight: "24px" }}>
+                      —
+                    </span>
+                  );
+                }
+                const dimDraft = pageDrafts[record.id]?.cartonDimensions?.[pkg.id];
+                const lengthVal = dimDraft ? dimDraft.length : formatDimensionValue(pkg.carton_length_cm);
+                const widthVal = dimDraft ? dimDraft.width : formatDimensionValue(pkg.carton_width_cm);
+                const heightVal = dimDraft ? dimDraft.height : formatDimensionValue(pkg.carton_height_cm);
+                return (
+                  <div
+                    key={pkg.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 2,
+                    }}
+                  >
+                    <Input
+                      size="small"
+                      placeholder="长"
+                      style={{ width: 52, textAlign: "center", paddingInline: 4 }}
+                      value={lengthVal}
+                      onChange={(e) => updateCartonDimDraft(record.id, pkg, "length", e.target.value)}
+                    />
+                    <span style={{ color: "#9aa4b4", fontSize: 12 }}>×</span>
+                    <Input
+                      size="small"
+                      placeholder="宽"
+                      style={{ width: 52, textAlign: "center", paddingInline: 4 }}
+                      value={widthVal}
+                      onChange={(e) => updateCartonDimDraft(record.id, pkg, "width", e.target.value)}
+                    />
+                    <span style={{ color: "#9aa4b4", fontSize: 12 }}>×</span>
+                    <Input
+                      size="small"
+                      placeholder="高"
+                      style={{ width: 52, textAlign: "center", paddingInline: 4 }}
+                      value={heightVal}
+                      onChange={(e) => updateCartonDimDraft(record.id, pkg, "height", e.target.value)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          );
+        }
+        if (cartonPkgs.length === 0) {
+          return <span style={{ color: "#9aa4b4" }}>—</span>;
+        }
+        if (cartonPkgs.length === 1) {
+          const singleDim = formatCartonDimensions(cartonPkgs[0]);
+          if (!singleDim) {
+            return <span style={{ color: "#9aa4b4" }}>—</span>;
+          }
+          const cbm = formatCartonCbm(cartonPkgs[0]);
+          return cbm ? (
+            <Tooltip title={`单箱体积：${cbm}`} mouseEnterDelay={0.2}>
+              <span>{singleDim}</span>
+            </Tooltip>
+          ) : (
+            <span>{singleDim}</span>
+          );
+        }
+        const dimTexts = cartonPkgs.map((pkg) =>
+          formatCartonDimensions(pkg, { includeUnit: false }),
+        );
+        if (dimTexts.every((text) => text === null)) {
+          return <span style={{ color: "#9aa4b4" }}>—</span>;
+        }
+        const summary = dimTexts.map((text) => text ?? "—").join(" / ");
+        return (
+          <Popover
+            title="各包装外箱尺寸"
+            trigger="hover"
+            content={
+              <div style={{ display: "grid", gap: 4 }}>
+                {cartonPkgs.map((pkg) => {
+                  const dimText = formatCartonDimensions(pkg);
+                  const cbm = formatCartonCbm(pkg);
+                  return (
+                    <div key={pkg.id}>
+                      {formatPackagingLabel(pkg.packing_qty, record.unit, "carton")}：
+                      {dimText ? (cbm ? `${dimText}（${cbm}）` : dimText) : "未填写"}
+                    </div>
+                  );
+                })}
+              </div>
+            }
+          >
+            <span className="packaging-dashed-trigger">{summary}</span>
+          </Popover>
+        );
+      },
     },
     {
       title: "备注",

@@ -37,6 +37,9 @@ export interface AiProductCardPackaging {
   stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
 }
 
 export interface AiProductCard {
