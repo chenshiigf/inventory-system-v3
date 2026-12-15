@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import base64
-from collections import defaultdict, deque
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 import json
 import logging
@@ -40,9 +41,9 @@ FIELD_ORDER_PROMPT = """你是仓库出库单据视觉识别助手。请仔细�
 {
   "items": [
     {
-      "customer_code": "客户临时货号，如 M26-1 或 66259-65；若实在看不清写 UNKNOWN_1",
+      "customer_code": "客户临时货号，例如 M26-1、66259-65、XM10-99，或简写编号如 -17、-33、#12、17（严禁把 -17、-33 放进 remark 而编造 UNKNOWN_1）；仅当图上完全没有任何编号文字时才写 UNKNOWN_1",
       "field_qty": "现场定货数量，规范为 <箱数>箱×<装箱数><单位>，例如 2箱×48pcs、2箱×12set；其中手写 p/pc/ps 统一写为 pcs；若带尾箱或无法确定，原样抄写手写文本；若无则空字符串",
-      "remark": "手写备注（如 mix、混款、完、外箱尺寸等）；注意不要把 mix 写进 customer_code；无则空字符串",
+      "remark": "手写备注（如 mix、混款、完、单色、外箱尺寸等）；注意不要把 mix 写进 customer_code，也不要把 -17/-33 这类临时货号写进 remark；无则空字符串",
       "bbox": [x1, y1, x2, y2]
     }
   ]
@@ -51,7 +52,8 @@ FIELD_ORDER_PROMPT = """你是仓库出库单据视觉识别助手。请仔细�
 1. 按【手写临时货号】一对一输出：如果图中有 2 个或 3 个不同颜色/花色的同款商品摆在一起，但下方只写了一个临时货号（例如 M26-1 下面摆了 2 个花瓶，或 m26-93 下面摆了 3 个花瓶），它们属于同一个混色款，必须合并成 1 条记录，bbox 框住这几个同款商品的整体区域；严禁拆成多条或给伴随颜色编造 UNKNOWN_1！
 2. 只有当图上明确并排写了多个不同的临时货号时（如 M26-10、M26-11、M26-12），才分别框出每个货号对应的商品。
 3. bbox 使用 0~1000 的归一化整数坐标 [x1, y1, x2, y2]（左上角到右下角），尽量只框选商品实物外观区域，减少下方手写文字与白边干扰。
-4. 按照从左到右、从上到下的顺序输出，不要遗漏。"""
+4. 按照从左到右、从上到下的顺序输出，不要遗漏。
+5. 以短横线开头的简写编号（如 -17、-33）是省略了前缀的临时货号，必须填入 customer_code，不得放入 remark；识别字母和数字时注意区分 0 与 O、1 与 I、XM 与手写连笔。"""
 
 DELIVERY_SHEET_PROMPT = """你是仓库出库单视觉识别助手。请仔细分析这张【仓管开的订货出库单/送货单】。
 请提取单据头信息以及每一行商品的实际出库数量与备注，严格返回纯 JSON（不要输出解释文字），格式如下：
@@ -60,7 +62,7 @@ DELIVERY_SHEET_PROMPT = """你是仓库出库单视觉识别助手。请仔细�
   "delivery_no": "送货单号/出库单号（多个用短横线连接），未见则空字符串",
   "items": [
     {
-      "customer_code": "品名及规格列中的临时货号/客户货号（如 M26-1）",
+      "customer_code": "品名及规格列中的临时货号/客户货号（如 M26-1、-17、-33）",
       "delivery_qty": "实际出库数量，严格按 <单位列数字>箱×<数量列数字> 格式输出（例如 单位=2、数量=48 则输出 2箱×48）；若有拆箱/尾箱或括号备注（如 2箱×24pcs+1箱×21pcs(完欠1个)），必须完整原样保留",
       "remark": "单价列/金额列/行尾的备注（如 完、欠、47×47×51 外箱尺寸等）；无则空字符串"
     }
@@ -72,7 +74,8 @@ DELIVERY_SHEET_PROMPT = """你是仓库出库单视觉识别助手。请仔细�
    - 【单位】列 = 箱数（如 2、4，底部“合计 xx 件”即所有箱数之和）
    - 【数量】列 = 每箱装箱数（如 48、96、12、144）——严禁把【数量】列当成总件数再除以【单位】列箱数！例如 单位=2、数量=48 时，delivery_qty 必须是 2箱×48，绝不能写成 2箱×24！
 2. 如果送货单上没有写单位（没写 pcs 或 set），delivery_qty 就不要自己猜测补 pcs，直接写 2箱×48 或 2箱×12。
-3. 【单价】列常手写“完”、“欠”等仓库状态，【金额】列常手写外箱尺寸（如 47×47×51），请放到 remark 中。"""
+3. 【单价】列常手写“完”、“欠”等仓库状态，【金额】列常手写外箱尺寸（如 47×47×51），请放到 remark 中。
+4. 如果多行共用一个大括号（例如右侧手写 `>` 或 `}` 指向同一个外箱尺寸 40×29×44），必须把该外箱尺寸分别复制到被括号括住的每一行的 remark 中，不要只写在一行上！"""
 
 _SIMPLE_QTY_RE = re.compile(
     r"^\s*(\d+)\s*(?:箱|件|ctn|ctns)?\s*[×xX*]\s*(\d+)\s*([a-zA-Z\u4e00-\u9fff]*)\s*$"
@@ -82,6 +85,10 @@ _LOOSE_QTY_RE = re.compile(
     re.IGNORECASE,
 )
 _SPLIT_PAIR_RE = re.compile(r"(\d+)\s*(?:箱|件|ctn|ctns)?\s*[×xX*]\s*(\d+)")
+_CARTON_DIM_RE = re.compile(
+    r"(?<![\d.])(\d+(?:\.\d{1,2})?)\s*[×xX*]\s*(\d+(?:\.\d{1,2})?)\s*[×xX*]\s*(\d+(?:\.\d{1,2})?)\s*(?:cm)?(?![\d.])",
+    re.IGNORECASE,
+)
 _CLEARANCE_RE = re.compile(r"完|清仓|发完")
 _UNIT_ALIAS_MAP = {
     "p": "pcs",
@@ -503,59 +510,291 @@ def _inherit_unit_from_field(field_qty: str, delivery_qty: str) -> str:
     return delivery_qty
 
 
+def _format_dim_compact(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def parse_carton_dimensions(text: object) -> dict[str, str] | None:
+    raw = "" if text is None else str(text).strip()
+    if not raw:
+        return None
+    for match in _CARTON_DIM_RE.finditer(raw):
+        parts: list[Decimal] = []
+        valid = True
+        for group in match.groups():
+            try:
+                val = Decimal(group)
+            except InvalidOperation:
+                valid = False
+                break
+            if not val.is_finite() or val <= 0 or val >= Decimal("1000000"):
+                valid = False
+                break
+            parts.append(val)
+        if valid and len(parts) == 3:
+            return {
+                "carton_length_cm": _format_dim_compact(parts[0]),
+                "carton_width_cm": _format_dim_compact(parts[1]),
+                "carton_height_cm": _format_dim_compact(parts[2]),
+            }
+    return None
+
+
+def _is_unknown_code(code: str) -> bool:
+    key = normalize_customer_code(code)
+    return not key or key.startswith("UNKNOWN")
+
+
+def _ocr_fuzzy_code(code: str) -> str:
+    norm = normalize_customer_code(code)
+    if not norm:
+        return ""
+    out_parts: list[str] = []
+    for part in norm.split("-"):
+        if any(ch.isdigit() for ch in part):
+            fixed = part.replace("O", "0").replace("Q", "0").replace("I", "1").replace("L", "1")
+            out_parts.append(fixed)
+        else:
+            out_parts.append(part)
+    return "-".join(out_parts)
+
+
+def _code_numeric_tail(code: str) -> str | None:
+    norm = normalize_customer_code(code)
+    m = re.search(r"(-\d+)$", norm)
+    return m.group(1) if m else None
+
+
+def _extract_remark_code_tokens(remark: str) -> list[str]:
+    return [tok.strip() for tok in re.split(r"[;；,，\s]+", remark or "") if tok.strip()]
+
+
+def _strip_remark_token(remark: str, matched_norm_key: str) -> str:
+    if not remark or not matched_norm_key:
+        return (remark or "").strip()
+    kept_segments: list[str] = []
+    for seg in re.split(r"[;；]+", remark):
+        clean_seg = seg.strip()
+        if not clean_seg:
+            continue
+        seg_key = normalize_customer_code(clean_seg)
+        if seg_key == matched_norm_key or _ocr_fuzzy_code(clean_seg) == matched_norm_key:
+            continue
+        tokens = [
+            tok
+            for tok in clean_seg.split()
+            if normalize_customer_code(tok) != matched_norm_key
+            and _ocr_fuzzy_code(tok) != matched_norm_key
+        ]
+        joined = " ".join(tokens).strip()
+        if joined:
+            kept_segments.append(joined)
+    return "; ".join(kept_segments)
+
+
+def _qty_signature(qty_text: str) -> tuple[int, int] | None:
+    parsed = parse_quantity_spec(qty_text)
+    if parsed.cartons is not None and parsed.packing_qty is not None:
+        return (parsed.cartons, parsed.packing_qty)
+    return None
+
+
 def merge_field_and_delivery(
     field_items: list[dict[str, Any]],
     delivery_items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    delivery_queues: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
-    for d in delivery_items:
-        key = normalize_customer_code(str(d.get("customer_code") or ""))
-        delivery_queues[key].append(d)
+    normalized_fields = [
+        {
+            "customer_code": str(f.get("customer_code") or "").strip(),
+            "field_qty": normalize_qty_text(str(f.get("field_qty") or "")),
+            "remark": str(f.get("remark") or "").strip(),
+            "source_image": f.get("source_image"),
+            "bbox": f.get("bbox"),
+            "crop_image": f.get("crop_image"),
+        }
+        for f in field_items
+    ]
+    normalized_deliveries = [
+        {
+            "customer_code": str(d.get("customer_code") or "").strip(),
+            "delivery_qty": normalize_qty_text(str(d.get("delivery_qty") or "")),
+            "remark": str(d.get("remark") or "").strip(),
+        }
+        for d in delivery_items
+    ]
+
+    matched_delivery: set[int] = set()
+    field_matches: dict[int, tuple[int, str, str]] = {}
+
+    def pick_delivery(
+        candidate_indices: list[int],
+        field_sig: tuple[int, int] | None,
+    ) -> int | None:
+        if not candidate_indices:
+            return None
+        if field_sig is not None:
+            for di in candidate_indices:
+                if _qty_signature(normalized_deliveries[di]["delivery_qty"]) == field_sig:
+                    return di
+        return candidate_indices[0]
+
+    # Pass 1: exact normalized customer_code match
+    for fi, f in enumerate(normalized_fields):
+        f_code = f["customer_code"]
+        f_key = normalize_customer_code(f_code)
+        if _is_unknown_code(f_code):
+            continue
+        di = next(
+            (
+                idx
+                for idx, d in enumerate(normalized_deliveries)
+                if idx not in matched_delivery and normalize_customer_code(d["customer_code"]) == f_key
+            ),
+            None,
+        )
+        if di is not None:
+            matched_delivery.add(di)
+            d_code = normalized_deliveries[di]["customer_code"]
+            resolved = d_code if d_code and normalize_customer_code(d_code) == f_key and d_code != f_code else f_code
+            field_matches[fi] = (di, resolved, f["remark"])
+
+    # Pass 2: rescue UNKNOWN_* field items whose remark holds a shorthand/customer code (e.g. -17, -33)
+    for fi, f in enumerate(normalized_fields):
+        if fi in field_matches or not _is_unknown_code(f["customer_code"]):
+            continue
+        f_sig = _qty_signature(f["field_qty"])
+        tokens = _extract_remark_code_tokens(f["remark"])
+        chosen_di: int | None = None
+        chosen_tok_norm = ""
+        for tok in tokens:
+            tok_norm = normalize_customer_code(tok)
+            tok_fuzzy = _ocr_fuzzy_code(tok)
+            if not tok_norm or tok_norm.startswith("UNKNOWN"):
+                continue
+            candidates = [
+                idx
+                for idx, d in enumerate(normalized_deliveries)
+                if idx not in matched_delivery
+                and not _is_unknown_code(d["customer_code"])
+                and (
+                    normalize_customer_code(d["customer_code"]) == tok_norm
+                    or (tok_fuzzy and _ocr_fuzzy_code(d["customer_code"]) == tok_fuzzy)
+                )
+            ]
+            if candidates:
+                chosen_di = pick_delivery(candidates, f_sig)
+                chosen_tok_norm = tok_fuzzy if (tok_fuzzy and _ocr_fuzzy_code(normalized_deliveries[chosen_di]["customer_code"]) == tok_fuzzy) else tok_norm
+                break
+        if chosen_di is not None:
+            matched_delivery.add(chosen_di)
+            d_code = normalized_deliveries[chosen_di]["customer_code"]
+            cleaned_remark = _strip_remark_token(f["remark"], chosen_tok_norm)
+            field_matches[fi] = (chosen_di, d_code, cleaned_remark)
+
+    # Pass 3a: OCR lookalike fuzzy match (0/O, 1/I/L inside digit-containing segments)
+    for fi, f in enumerate(normalized_fields):
+        if fi in field_matches or _is_unknown_code(f["customer_code"]):
+            continue
+        f_fuzzy = _ocr_fuzzy_code(f["customer_code"])
+        if not f_fuzzy:
+            continue
+        candidates = [
+            idx
+            for idx, d in enumerate(normalized_deliveries)
+            if idx not in matched_delivery
+            and not _is_unknown_code(d["customer_code"])
+            and _ocr_fuzzy_code(d["customer_code"]) == f_fuzzy
+        ]
+        chosen_di = pick_delivery(candidates, _qty_signature(f["field_qty"]))
+        if chosen_di is not None:
+            matched_delivery.add(chosen_di)
+            d_code = normalized_deliveries[chosen_di]["customer_code"]
+            resolved = (
+                d_code
+                if len(normalize_customer_code(d_code)) >= len(normalize_customer_code(f["customer_code"]))
+                else f["customer_code"]
+            )
+            field_matches[fi] = (chosen_di, resolved, f["remark"])
+
+    # Pass 3b: strict 1-to-1 unique numeric tail (-99 / -103) + exact (cartons, packing_qty) rescue
+    unmatched_field_sigs: dict[tuple[str, tuple[int, int]], list[int]] = defaultdict(list)
+    unmatched_delivery_sigs: dict[tuple[str, tuple[int, int]], list[int]] = defaultdict(list)
+    for fi, f in enumerate(normalized_fields):
+        if fi in field_matches or _is_unknown_code(f["customer_code"]):
+            continue
+        tail = _code_numeric_tail(f["customer_code"])
+        sig = _qty_signature(f["field_qty"])
+        if tail and sig is not None:
+            unmatched_field_sigs[(tail, sig)].append(fi)
+    for di, d in enumerate(normalized_deliveries):
+        if di in matched_delivery or _is_unknown_code(d["customer_code"]):
+            continue
+        tail = _code_numeric_tail(d["customer_code"])
+        sig = _qty_signature(d["delivery_qty"])
+        if tail and sig is not None:
+            unmatched_delivery_sigs[(tail, sig)].append(di)
+
+    for key_sig, f_indices in unmatched_field_sigs.items():
+        d_indices = unmatched_delivery_sigs.get(key_sig, [])
+        if len(f_indices) == 1 and len(d_indices) == 1:
+            fi = f_indices[0]
+            di = d_indices[0]
+            if di in matched_delivery:
+                continue
+            matched_delivery.add(di)
+            f_code = normalized_fields[fi]["customer_code"]
+            d_code = normalized_deliveries[di]["customer_code"]
+            resolved = (
+                d_code
+                if len(normalize_customer_code(d_code)) >= len(normalize_customer_code(f_code))
+                else f_code
+            )
+            field_matches[fi] = (di, resolved, normalized_fields[fi]["remark"])
 
     merged: list[dict[str, Any]] = []
-    for f in field_items:
-        cust_code = str(f.get("customer_code") or "").strip()
-        field_qty = normalize_qty_text(str(f.get("field_qty") or ""))
-        key = normalize_customer_code(cust_code)
-        d_match = delivery_queues[key].popleft() if key and delivery_queues.get(key) else None
-        if d_match is not None:
-            deliv_code = str(d_match.get("customer_code") or "").strip()
-            if deliv_code and normalize_customer_code(deliv_code) == key and deliv_code != cust_code:
-                cust_code = deliv_code
-            delivery_qty = normalize_qty_text(str(d_match.get("delivery_qty") or ""))
-            delivery_qty = _inherit_unit_from_field(field_qty, delivery_qty)
-            remark = _join_remarks(str(f.get("remark") or ""), str(d_match.get("remark") or ""))
+    for fi, f in enumerate(normalized_fields):
+        match = field_matches.get(fi)
+        if match is not None:
+            di, resolved_code, f_remark = match
+            d = normalized_deliveries[di]
+            delivery_qty = _inherit_unit_from_field(f["field_qty"], d["delivery_qty"])
+            remark = _join_remarks(f_remark, d["remark"])
+            cust_code = resolved_code
         else:
+            cust_code = f["customer_code"]
             delivery_qty = ""
-            miss_note = "出库单未见此款" if delivery_items else ""
-            remark = _join_remarks(str(f.get("remark") or ""), miss_note)
+            miss_note = "出库单未见此款" if normalized_deliveries else ""
+            remark = _join_remarks(f["remark"], miss_note)
 
         merged.append(
             {
                 "customer_code": cust_code,
-                "field_qty": field_qty,
+                "field_qty": f["field_qty"],
                 "delivery_qty": delivery_qty,
                 "remark": remark,
-                "source_image": f.get("source_image"),
-                "bbox": f.get("bbox"),
-                "crop_image": f.get("crop_image"),
+                "source_image": f["source_image"],
+                "bbox": f["bbox"],
+                "crop_image": f["crop_image"],
             }
         )
 
-    for queue in delivery_queues.values():
-        while queue:
-            d = queue.popleft()
-            merged.append(
-                {
-                    "customer_code": str(d.get("customer_code") or "").strip(),
-                    "field_qty": "",
-                    "delivery_qty": normalize_qty_text(str(d.get("delivery_qty") or "")),
-                    "remark": _join_remarks(str(d.get("remark") or ""), "现场下单图未见此款"),
-                    "source_image": None,
-                    "bbox": None,
-                    "crop_image": None,
-                }
-            )
+    for di, d in enumerate(normalized_deliveries):
+        if di in matched_delivery:
+            continue
+        merged.append(
+            {
+                "customer_code": d["customer_code"],
+                "field_qty": "",
+                "delivery_qty": d["delivery_qty"],
+                "remark": _join_remarks(d["remark"], "现场下单图未见此款"),
+                "source_image": None,
+                "bbox": None,
+                "crop_image": None,
+            }
+        )
     return merged
 
 
@@ -1113,6 +1352,7 @@ class VisualOutboundService:
 
             parsed_field_items: list[dict[str, Any]] = []
             crop_seq = 0
+            unknown_seq = 0
             for idx_img, img_meta in enumerate(field_images, start=1):
                 with self._get_task_lock(task_id):
                     session = self._read_session(task_id)
@@ -1143,7 +1383,12 @@ class VisualOutboundService:
                     w, h = img_meta["width"], img_meta["height"]
                     for entry in detected:
                         crop_seq += 1
-                        cust_code = str(entry.get("customer_code") or "").strip() or f"UNKNOWN_{crop_seq}"
+                        raw_code = str(entry.get("customer_code") or "").strip()
+                        if _is_unknown_code(raw_code):
+                            unknown_seq += 1
+                            cust_code = f"UNKNOWN_{unknown_seq}"
+                        else:
+                            cust_code = raw_code
                         normed = normalize_bbox(entry.get("bbox"), w, h)
                         bbox_norm = normed[0] if normed else [0, 0, 1000, 1000]
                         remark = str(entry.get("remark") or "").strip()
@@ -1264,6 +1509,7 @@ class VisualOutboundService:
                             "field_qty": field_qty,
                             "delivery_qty": delivery_qty,
                             "prefill_qty": prefill_qty,
+                            "carton_dimensions": parse_carton_dimensions(row["remark"]),
                             "remark": row["remark"],
                             "source_image": row["source_image"],
                             "bbox": row["bbox"],
@@ -1374,6 +1620,7 @@ class VisualOutboundService:
                 target["delivery_qty"],
                 target.get("remark", ""),
             )
+            target["carton_dimensions"] = parse_carton_dimensions(target.get("remark", ""))
             target["active_candidates"] = _annotate_candidates_packing(
                 target.get("active_candidates", []), target["field_qty"], target["delivery_qty"]
             )
@@ -1494,6 +1741,7 @@ class VisualOutboundService:
                     "field_qty": norm_field,
                     "delivery_qty": norm_deliv,
                     "prefill_qty": extract_outbound_prefill_qty(norm_field, norm_deliv, remark),
+                    "carton_dimensions": parse_carton_dimensions(remark),
                     "remark": remark.strip(),
                     "source_image": source_image_rel,
                     "bbox": [int(round(float(v))) for v in bbox_norm_1000] if bbox_norm_1000 else None,

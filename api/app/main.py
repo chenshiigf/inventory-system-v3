@@ -18,6 +18,7 @@ from app.routers.ai import router as ai_router
 from app.routers.ai_outbound import router as ai_outbound_router
 from app.routers.auth import router as auth_router
 from app.routers.categories import router as categories_router
+from app.routers.customers import router as customers_router
 from app.routers.dashboard import router as dashboard_router
 from app.routers.data_transfer import router as data_transfer_router
 from app.routers.images import router as images_router
@@ -111,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(dashboard_router)
     application.include_router(warehouses_router)
     application.include_router(categories_router)
+    application.include_router(customers_router)
     application.include_router(images_router)
     application.include_router(products_router)
     application.include_router(inventory_movements_router)

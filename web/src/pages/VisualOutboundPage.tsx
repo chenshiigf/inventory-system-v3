@@ -41,6 +41,7 @@ import {
   updateOutboundItem,
   type OutboundCandidateGroup,
   type OutboundCandidateProduct,
+  type OutboundCartonDimensions,
   type OutboundTaskItem,
   type OutboundTaskSession,
   type VectorIndexStatus,
@@ -48,7 +49,12 @@ import {
 import * as api from "@/api/inventory";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import BatchStockOutModal, { type BatchPackagingHint } from "@/components/products/BatchStockOutModal";
-import { formatPackagingLabel, formatStockCount, formatStockUnit } from "@/lib/formatters";
+import {
+  formatCartonDimensions,
+  formatPackagingLabel,
+  formatStockCount,
+  formatStockUnit,
+} from "@/lib/formatters";
 import { evaluateInventoryConflict } from "@/lib/visualOutboundMatch";
 import type { BatchStockOutCommitResult, Product } from "@/types/inventory";
 
@@ -538,6 +544,9 @@ function OutboundItemCard({
             <Tag color={comparisonTagColor(item.comparison.status)}>
               {item.comparison.primary_label}
             </Tag>
+            {item.carton_dimensions && formatCartonDimensions(item.carton_dimensions) && (
+              <Tag color="blue">识别外箱 {formatCartonDimensions(item.carton_dimensions)}</Tag>
+            )}
             {item.comparison.detail_lines.map((line, i) => (
               <span key={i} className="code-secondary">
                 {line}
@@ -1044,6 +1053,7 @@ export default function VisualOutboundPage() {
     const conflictDetails: string[] = [];
     const doubledCodes: string[] = [];
     const mergedPkgCodes: string[] = [];
+    const detectedDimsByPkgId: Record<number, OutboundCartonDimensions | "conflict"> = {};
 
     for (const item of confirmedItems) {
       const prod = item.selected_product;
@@ -1094,6 +1104,22 @@ export default function VisualOutboundPage() {
 
       if (conflict.matchedPackaging) {
         const pkgId = conflict.matchedPackaging.id;
+        if (
+          (conflict.matchedPackaging.stock_unit_type ?? "carton") === "carton" &&
+          item.carton_dimensions
+        ) {
+          const prevDim = detectedDimsByPkgId[pkgId];
+          if (prevDim === undefined) {
+            detectedDimsByPkgId[pkgId] = item.carton_dimensions;
+          } else if (
+            prevDim !== "conflict" &&
+            (prevDim.carton_length_cm !== item.carton_dimensions.carton_length_cm ||
+              prevDim.carton_width_cm !== item.carton_dimensions.carton_width_cm ||
+              prevDim.carton_height_cm !== item.carton_dimensions.carton_height_cm)
+          ) {
+            detectedDimsByPkgId[pkgId] = "conflict";
+          }
+        }
         const prev = packagingHintsMap[pkgId] ?? {};
         const nextTags = [...(prev.tags ?? [])];
         if (conflict.packingMultiplier) {
@@ -1107,9 +1133,12 @@ export default function VisualOutboundPage() {
             conflict.clearance.isSplitCarton ? "清仓/尾箱（含拆箱）" : "清仓（单据标注完）",
           );
         }
+        const resolvedDim = detectedDimsByPkgId[pkgId];
         packagingHintsMap[pkgId] = {
           tags: Array.from(new Set(nextTags)),
           clearance: prev.clearance || Boolean(conflict.clearance),
+          detectedCartonDimensions:
+            resolvedDim && resolvedDim !== "conflict" ? resolvedDim : null,
         };
 
         const cartons = conflict.effectiveCartons;
@@ -1147,14 +1176,11 @@ export default function VisualOutboundPage() {
       message.info(`商品 ${mergedPkgCodes.join("、")} 有多行映射到同一包装，已自动累加出库箱数。`);
     }
 
-    const remarkParts = [
-      task.customer_name ? `客户：${task.customer_name}` : "",
-      task.delivery_no ? `送货单 ${task.delivery_no}` : "",
-    ].filter(Boolean);
-
     setBatchProductIds(productIds);
     setBatchInitialQuantities(prefillQuantities);
-    setBatchInitialRemark(remarkParts.join(" ") || "识图批量出库");
+    setBatchInitialRemark(
+      task.delivery_no ? `送货单 ${task.delivery_no}` : "识图批量出库",
+    );
     setBatchCustomerCodes(customerCodesMap);
     setBatchPackagingHints(packagingHintsMap);
     setBatchModalOpen(true);
@@ -1465,6 +1491,7 @@ export default function VisualOutboundPage() {
         productIds={batchProductIds}
         outboundTaskId={task?.task_id}
         initialQuantities={batchInitialQuantities}
+        initialCustomerName={task?.customer_name ?? ""}
         initialRemark={batchInitialRemark}
         customerCodesByProductId={batchCustomerCodes}
         packagingHints={batchPackagingHints}

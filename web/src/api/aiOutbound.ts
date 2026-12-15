@@ -25,11 +25,20 @@ export interface VectorSyncStartResult {
   message: string;
 }
 
+export interface OutboundCartonDimensions {
+  carton_length_cm: string;
+  carton_width_cm: string;
+  carton_height_cm: string;
+}
+
 export interface OutboundCandidatePackaging {
   id: number;
   stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
   sort_order: number;
 }
 
@@ -93,6 +102,7 @@ export interface OutboundTaskItem {
   field_qty: string;
   delivery_qty: string;
   prefill_qty: OutboundPrefillQty;
+  carton_dimensions?: OutboundCartonDimensions | null;
   remark: string;
   source_image: string | null;
   bbox: number[] | null;

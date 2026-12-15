@@ -1,8 +1,19 @@
 import { Alert, Input, InputNumber, Modal, Radio, Select } from "antd";
 import { useEffect, useState } from "react";
 import * as api from "@/api/inventory";
-import { formatPackagingLabel, formatStockCount, formatStockUnit } from "@/lib/formatters";
-import type { InventoryMovement, Product, StockMovementCreatePayload } from "@/types/inventory";
+import CustomerInput, { buildCustomerPayload } from "@/components/CustomerInput";
+import {
+  formatPackagingLabel,
+  formatStockCount,
+  formatStockUnit,
+  getBeijingToday,
+} from "@/lib/formatters";
+import type {
+  CustomerSummary,
+  InventoryMovement,
+  Product,
+  StockMovementCreatePayload,
+} from "@/types/inventory";
 
 interface StockMovementModalProps {
   open: boolean;
@@ -23,6 +34,9 @@ export default function StockMovementModal({
   const [packagingId, setPackagingId] = useState<number | undefined>(undefined);
   const [newPackingQty, setNewPackingQty] = useState<number | null>(null);
   const [quantity, setQuantity] = useState<number | null>(1);
+  const [customerText, setCustomerText] = useState("");
+  const [outboundDate, setOutboundDate] = useState("");
+  const [customers, setCustomers] = useState<CustomerSummary[]>([]);
   const [remark, setRemark] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,11 +48,17 @@ export default function StockMovementModal({
     setError(null);
     setNewPackingQty(null);
     setQuantity(1);
+    setCustomerText("");
+    setOutboundDate(mode === "OUT" ? getBeijingToday() : "");
     setRemark("");
     if (mode === "OUT") {
       setInMode("existing");
       const firstInStock = product.packagings.find((p) => p.carton_count > 0);
       setPackagingId(firstInStock?.id ?? product.packagings[0]?.id);
+      api
+        .listCustomers()
+        .then(setCustomers)
+        .catch(() => setCustomers([]));
     } else {
       const onlyLoose =
         product.packagings.length === 1 && product.packagings[0].stock_unit_type === "loose";
@@ -98,7 +118,21 @@ export default function StockMovementModal({
           ? { product_packaging_id: existingLoose.id, quantity, remark: remark.trim() || null }
           : { stock_unit_type: "loose", quantity, remark: remark.trim() || null };
       } else {
-        payload = { product_packaging_id: packagingId, quantity, remark: remark.trim() || null };
+        const custPayload =
+          mode === "OUT" && customerText.trim()
+            ? buildCustomerPayload(customerText, customers)
+            : {};
+        payload = {
+          product_packaging_id: packagingId,
+          quantity,
+          ...(mode === "OUT"
+            ? {
+                ...custPayload,
+                outbound_date: outboundDate || null,
+              }
+            : {}),
+          remark: remark.trim() || null,
+        };
       }
       const movement =
         mode === "IN"
@@ -198,6 +232,27 @@ export default function StockMovementModal({
             onChange={(val) => setQuantity(val)}
           />
         </label>
+
+        {mode === "OUT" && (
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: 10 }}>
+            <div>
+              <div style={{ marginBottom: 4, fontWeight: 500 }}>出库客户（可选）</div>
+              <CustomerInput
+                value={customerText}
+                customers={customers}
+                onChange={(val) => setCustomerText(val)}
+              />
+            </div>
+            <label>
+              <div style={{ marginBottom: 4, fontWeight: 500 }}>出库日期</div>
+              <Input
+                type="date"
+                value={outboundDate}
+                onChange={(e) => setOutboundDate(e.target.value)}
+              />
+            </label>
+          </div>
+        )}
 
         <label>
           <div style={{ marginBottom: 4, fontWeight: 500 }}>备注（可选）</div>

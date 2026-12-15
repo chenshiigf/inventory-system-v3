@@ -23,6 +23,7 @@ def test_alembic_creates_six_tables_and_sqlite_pragmas(app, db_session) -> None:
         "alembic_version",
         "warehouses",
         "categories",
+        "customers",
         "products",
         "product_packagings",
         "inventory_movements",

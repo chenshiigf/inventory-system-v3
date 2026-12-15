@@ -69,9 +69,13 @@ python3 api/scripts/migrate_from_v1.py \
 
 ---
 
-## 3. 启动容器与宿主机 Nginx
+## 3. 双模式容器部署与宿主机 Nginx
 
-### 启动单容器服务
+本项目统一采用**「高配源码直建 / 低配预构建拉取」**两套标准模式，共用同一个 [Dockerfile](../Dockerfile) 与 [docker-compose.yml](../docker-compose.yml)：
+
+### 模式一：高配服务器 / Mac mini（本地源码直建）
+
+适用于内存充裕的机器（可顺畅完成前端 `tsc` + `vite build`）：
 
 ```bash
 mkdir -p data
@@ -79,10 +83,38 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-验证健康检查（仅绑定宿主机 `127.0.0.1:8102`）：
+### 模式二：低配云服务器（CI 构镜像，服务器零构建）
+
+低配 ECS 上跑前端编译容易吃满内存卡死，改为由 GitHub Actions 在云端编译打包双架构镜像（`linux/amd64` + `linux/arm64`）并推送到阿里云 ACR，服务器只负责拉取并重启：
+
+1. **一次性配置（GitHub + 阿里云 ACR 个人版）**：
+   - 在阿里云容器镜像服务（ACR 个人版，免费）创建命名空间与仓库（如 `inventory-system-v3`）；
+   - 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 添加 3 个 Secrets：
+     - `ACR_IMAGE`：仓库完整地址（不含 tag），例如 `crpi-xxxx.cn-hangzhou.personal.cr.aliyuncs.com/my-ns/inventory-system-v3`
+     - `ACR_USERNAME`：阿里云 ACR 访问凭证用户名
+     - `ACR_PASSWORD`：阿里云 ACR 访问凭证密码 / 固定密码
+   - 以后每次 `git push origin master` 或推送版本 tag（如 `v3.1.0`），[.github/workflows/release-image.yml](../.github/workflows/release-image.yml) 会自动构建并推送 `latest`、`sha-xxxxxxx` 及对应 tag 镜像。
+
+2. **服务器首次配置**：
+   - 登录镜像仓库并在 `.env` 填入镜像地址：
+     ```bash
+     docker login <你的ACR域名>
+     # 在 .env 中添加：
+     # INVENTORY_IMAGE=crpi-xxxx.cn-hangzhou.personal.cr.aliyuncs.com/my-ns/inventory-system-v3:latest
+     ```
+
+3. **日常发版与按版本回滚**（服务器 0 编译）：
+   ```bash
+   cd /opt/inventory-system-v3
+   docker compose -f docker-compose.yml -f docker-compose.image.yml pull
+   docker compose -f docker-compose.yml -f docker-compose.image.yml up -d --no-build
+   ```
+   - 如需回滚到指定版本，只需把 `.env` 中的 `INVENTORY_IMAGE` 末尾 tag 改为历史 `sha-xxxxxxx` 或 `v3.x.x`，再执行上面两条命令即可。
+
+验证健康检查（宿主机映射端口见 [docker-compose.yml](../docker-compose.yml)）：
 
 ```bash
-curl -s http://127.0.0.1:8102/api/health
+curl -s http://127.0.0.1:18082/api/health
 ```
 
 ### 配置宿主机 Nginx（Cloudflare + HTTPS）

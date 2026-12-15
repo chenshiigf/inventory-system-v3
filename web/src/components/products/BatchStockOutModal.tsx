@@ -1,19 +1,53 @@
-import { Alert, Button, Input, InputNumber, Modal, Space, Table, Tag } from "antd";
+import { Alert, Button, Checkbox, Input, InputNumber, Modal, Space, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api/inventory";
+import CustomerInput, { buildCustomerPayload } from "@/components/CustomerInput";
 import ProductImageThumb from "@/components/ProductImageThumb";
-import { formatPackagingLabel, formatStockCount } from "@/lib/formatters";
+import {
+  formatCartonDimensions,
+  formatPackagingLabel,
+  formatStockCount,
+  getBeijingToday,
+} from "@/lib/formatters";
 import type {
+  BatchStockOutCommitItem,
   BatchStockOutCommitResult,
   BatchStockOutProduct,
+  CustomerSummary,
   ProductUnit,
   StockUnitType,
 } from "@/types/inventory";
 
+export interface DetectedCartonDimensions {
+  carton_length_cm: string;
+  carton_width_cm: string;
+  carton_height_cm: string;
+}
+
 export interface BatchPackagingHint {
   tags?: string[];
   clearance?: boolean;
+  detectedCartonDimensions?: DetectedCartonDimensions | null;
+}
+
+function sameCartonDimensions(
+  existing: {
+    carton_length_cm?: string | number | null;
+    carton_width_cm?: string | number | null;
+    carton_height_cm?: string | number | null;
+  },
+  detected: DetectedCartonDimensions,
+): boolean {
+  const keys = ["carton_length_cm", "carton_width_cm", "carton_height_cm"] as const;
+  return keys.every((key) => {
+    const a = existing[key];
+    const b = detected[key];
+    if (a === null || a === undefined || a === "") {
+      return false;
+    }
+    return Number(a) === Number(b);
+  });
 }
 
 interface BatchStockOutModalProps {
@@ -21,6 +55,8 @@ interface BatchStockOutModalProps {
   productIds: number[];
   outboundTaskId?: string;
   initialQuantities?: Record<number, number>;
+  initialCustomerName?: string;
+  initialOutboundDate?: string;
   initialRemark?: string;
   customerCodesByProductId?: Record<number, string>;
   packagingHints?: Record<number, BatchPackagingHint>;
@@ -54,6 +90,9 @@ interface BatchStockOutRow {
   stockUnitType: StockUnitType;
   packingQty: number | null;
   cartonCount: number;
+  cartonLengthCm?: string | number | null;
+  cartonWidthCm?: string | number | null;
+  cartonHeightCm?: string | number | null;
 }
 
 export default function BatchStockOutModal({
@@ -61,6 +100,8 @@ export default function BatchStockOutModal({
   productIds,
   outboundTaskId,
   initialQuantities,
+  initialCustomerName,
+  initialOutboundDate,
   initialRemark,
   customerCodesByProductId,
   packagingHints,
@@ -71,7 +112,11 @@ export default function BatchStockOutModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [products, setProducts] = useState<BatchStockOutProduct[]>([]);
+  const [customers, setCustomers] = useState<CustomerSummary[]>([]);
   const [quantities, setQuantities] = useState<Record<number, number | null>>({});
+  const [backfillDims, setBackfillDims] = useState<Record<number, boolean>>({});
+  const [customerText, setCustomerText] = useState("");
+  const [outboundDate, setOutboundDate] = useState("");
   const [remark, setRemark] = useState("");
   const requestKeyRef = useRef<string>("");
 
@@ -91,12 +136,44 @@ export default function BatchStockOutModal({
     setLoading(true);
     setError(null);
     setQuantities(initialQuantities ? { ...initialQuantities } : {});
+    setBackfillDims({});
+    setCustomerText(initialCustomerName ?? "");
+    setOutboundDate(initialOutboundDate ?? getBeijingToday());
     setRemark(initialRemark ?? "");
+    api
+      .listCustomers()
+      .then((list) => {
+        if (active) setCustomers(list);
+      })
+      .catch(() => {
+        if (active) setCustomers([]);
+      });
     api
       .previewBatchStockOut(productIds)
       .then((res) => {
         if (active) {
           setProducts(res.products);
+          const initBackfill: Record<number, boolean> = {};
+          for (const product of res.products) {
+            for (const pkg of product.packagings) {
+              if ((pkg.stock_unit_type ?? "carton") !== "carton") {
+                continue;
+              }
+              const detected = packagingHints?.[pkg.id]?.detectedCartonDimensions;
+              if (!detected) {
+                continue;
+              }
+              const hasExisting =
+                pkg.carton_length_cm !== null &&
+                pkg.carton_length_cm !== undefined &&
+                pkg.carton_width_cm !== null &&
+                pkg.carton_width_cm !== undefined &&
+                pkg.carton_height_cm !== null &&
+                pkg.carton_height_cm !== undefined;
+              initBackfill[pkg.id] = !hasExisting;
+            }
+          }
+          setBackfillDims(initBackfill);
         }
       })
       .catch((err) => {
@@ -112,7 +189,15 @@ export default function BatchStockOutModal({
     return () => {
       active = false;
     };
-  }, [open, productIds, initialQuantities, initialRemark]);
+    }, [
+      open,
+      productIds,
+      initialQuantities,
+      initialCustomerName,
+      initialOutboundDate,
+      initialRemark,
+      packagingHints,
+    ]);
 
   const rows = useMemo<BatchStockOutRow[]>(() => {
     const list: BatchStockOutRow[] = [];
@@ -131,17 +216,21 @@ export default function BatchStockOutModal({
           stockUnitType: pkg.stock_unit_type ?? "carton",
           packingQty: pkg.packing_qty,
           cartonCount: pkg.carton_count,
+          cartonLengthCm: pkg.carton_length_cm,
+          cartonWidthCm: pkg.carton_width_cm,
+          cartonHeightCm: pkg.carton_height_cm,
         });
       }
     }
     return list;
   }, [products]);
 
-  const { totalCartons, totalLooseQty, validItems, hasError } = useMemo(() => {
+  const { totalCartons, totalLooseQty, backfillCount, validItems, hasError } = useMemo(() => {
     let cartons = 0;
     let loose = 0;
+    let dimsCount = 0;
     let invalid = false;
-    const items: Array<{ product_id: number; product_packaging_id: number; quantity: number }> = [];
+    const items: BatchStockOutCommitItem[] = [];
     for (const row of rows) {
       const qty = quantities[row.packagingId];
       if (qty === undefined || qty === null || qty === 0) {
@@ -156,14 +245,28 @@ export default function BatchStockOutModal({
       } else {
         cartons += qty;
       }
-      items.push({
+      const commitItem: BatchStockOutCommitItem = {
         product_id: row.productId,
         product_packaging_id: row.packagingId,
         quantity: qty,
-      });
+      };
+      const detected = packagingHints?.[row.packagingId]?.detectedCartonDimensions;
+      if (row.stockUnitType === "carton" && detected && backfillDims[row.packagingId]) {
+        commitItem.carton_length_cm = detected.carton_length_cm;
+        commitItem.carton_width_cm = detected.carton_width_cm;
+        commitItem.carton_height_cm = detected.carton_height_cm;
+        dimsCount += 1;
+      }
+      items.push(commitItem);
     }
-    return { totalCartons: cartons, totalLooseQty: loose, validItems: items, hasError: invalid };
-  }, [rows, quantities]);
+    return {
+      totalCartons: cartons,
+      totalLooseQty: loose,
+      backfillCount: dimsCount,
+      validItems: items,
+      hasError: invalid,
+    };
+  }, [rows, quantities, backfillDims, packagingHints]);
 
   async function handleSubmit() {
     if (submitting || hasError || validItems.length === 0) {
@@ -172,8 +275,13 @@ export default function BatchStockOutModal({
     setSubmitting(true);
     setError(null);
     try {
+      const custPayload = customerText.trim()
+        ? buildCustomerPayload(customerText, customers)
+        : {};
       const result = await api.commitBatchStockOut({
         items: validItems,
+        ...custPayload,
+        outbound_date: outboundDate || null,
         remark: remark.trim() || null,
         outbound_task_id: outboundTaskId ?? null,
         idempotency_key: outboundTaskId ? null : requestKeyRef.current || null,
@@ -234,9 +342,28 @@ export default function BatchStockOutModal({
     {
       title: "包装规格",
       key: "packing",
-      width: 170,
+      width: 210,
       render: (_v, row) => {
         const hint = packagingHints?.[row.packagingId];
+        const detected = row.stockUnitType === "carton" ? hint?.detectedCartonDimensions : null;
+        const existingDimText = formatCartonDimensions({
+          stock_unit_type: row.stockUnitType,
+          carton_length_cm: row.cartonLengthCm,
+          carton_width_cm: row.cartonWidthCm,
+          carton_height_cm: row.cartonHeightCm,
+        });
+        const detectedText = detected ? formatCartonDimensions(detected) : null;
+        const isSame =
+          detected &&
+          sameCartonDimensions(
+            {
+              carton_length_cm: row.cartonLengthCm,
+              carton_width_cm: row.cartonWidthCm,
+              carton_height_cm: row.cartonHeightCm,
+            },
+            detected,
+          );
+        const qtyEntered = (quantities[row.packagingId] ?? 0) > 0;
         return (
           <Space direction="vertical" size={2}>
             <span>{formatPackagingLabel(row.packingQty, row.unit, row.stockUnitType)}</span>
@@ -245,6 +372,29 @@ export default function BatchStockOutModal({
                 {tag}
               </Tag>
             ))}
+            {detected && detectedText && (
+              isSame ? (
+                <Tag color="default" style={{ marginInlineEnd: 0, whiteSpace: "normal" }}>
+                  外箱 {detectedText}（已录入）
+                </Tag>
+              ) : (
+                <Checkbox
+                  checked={Boolean(backfillDims[row.packagingId])}
+                  disabled={!row.isActive || !qtyEntered}
+                  style={{ fontSize: 12, lineHeight: 1.3 }}
+                  onChange={(e) =>
+                    setBackfillDims((prev) => ({
+                      ...prev,
+                      [row.packagingId]: e.target.checked,
+                    }))
+                  }
+                >
+                  {existingDimText
+                    ? `覆盖外箱 ${detectedText}（原 ${existingDimText}）`
+                    : `回填外箱 ${detectedText}`}
+                </Checkbox>
+              )
+            )}
           </Space>
         );
       },
@@ -344,14 +494,56 @@ export default function BatchStockOutModal({
         size="small"
       />
 
-      <div style={{ marginTop: 12 }}>
-        <div style={{ marginBottom: 4, fontWeight: 500 }}>统一出库备注（可选）</div>
-        <Input
-          maxLength={200}
-          placeholder="例如：发往客户 XX 整批出库"
-          value={remark}
-          onChange={(e) => setRemark(e.target.value)}
-        />
+      <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 180px",
+            gap: 12,
+            alignItems: "end",
+          }}
+        >
+          <div>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>出库客户（可选）</div>
+            <CustomerInput
+              value={customerText}
+              customers={customers}
+              onChange={(val) => setCustomerText(val)}
+            />
+          </div>
+          <label>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>出库单日期（可选）</div>
+            <Input
+              type="date"
+              value={outboundDate}
+              onChange={(e) => setOutboundDate(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: 4,
+            }}
+          >
+            <span style={{ fontWeight: 500 }}>统一出库备注（可选）</span>
+            {backfillCount > 0 && (
+              <span style={{ color: "#1677ff", fontSize: 12 }}>
+                将同步回填 {backfillCount} 个规格的外箱尺寸
+              </span>
+            )}
+          </div>
+          <Input
+            maxLength={200}
+            placeholder="例如：少减2箱、装柜说明（客户和日期请在上方填写）"
+            value={remark}
+            onChange={(e) => setRemark(e.target.value)}
+          />
+        </div>
       </div>
     </Modal>
   );

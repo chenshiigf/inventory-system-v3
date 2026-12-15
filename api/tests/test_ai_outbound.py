@@ -12,7 +12,13 @@ import numpy as np
 from PIL import Image
 
 from app.main import create_app
-from app.services.ai_outbound import compare_quantities, extract_outbound_prefill_qty, parse_quantity_spec
+from app.services.ai_outbound import (
+    compare_quantities,
+    extract_outbound_prefill_qty,
+    merge_field_and_delivery,
+    parse_carton_dimensions,
+    parse_quantity_spec,
+)
 from app.services.ai_vectors import VECTOR_DIMENSION, VectorIndexManager, import_legacy_vectors
 from tests.conftest import TEST_PASSWORD, TEST_USERNAME
 
@@ -672,3 +678,178 @@ def test_visual_outbound_loose_qty_parsing_and_comparison() -> None:
         "is_split_carton": False,
         "raw_text": "40pcs",
     }
+
+
+def test_merge_field_and_delivery_n4100019_shorthand_and_fuzzy_cases() -> None:
+    field_items = [
+        {
+            "customer_code": "UNKNOWN_1",
+            "field_qty": "2箱×12pcs",
+            "remark": "-17",
+            "crop_image": "crops/001.jpg",
+        },
+        {
+            "customer_code": "UNKNOWN_2",
+            "field_qty": "2箱×8pcs",
+            "remark": "-33; 完",
+            "crop_image": "crops/002.jpg",
+        },
+        {
+            "customer_code": "XM1O-99",
+            "field_qty": "2箱×48pcs",
+            "remark": "",
+            "crop_image": "crops/003.jpg",
+        },
+        {
+            "customer_code": "XMI0-100",
+            "field_qty": "2箱×48pcs",
+            "remark": "",
+            "crop_image": "crops/004.jpg",
+        },
+        {
+            "customer_code": "am10-103",
+            "field_qty": "2箱×36pcs",
+            "remark": "单色",
+            "crop_image": "crops/005.jpg",
+        },
+        # Two ambiguous field items sharing tail -99 and qty 2x48 MUST NOT falsely merge
+        {"customer_code": "A-88", "field_qty": "1箱×10pcs", "remark": "", "crop_image": "crops/006.jpg"},
+        {"customer_code": "B-88", "field_qty": "1箱×10pcs", "remark": "", "crop_image": "crops/007.jpg"},
+    ]
+    delivery_items = [
+        {"customer_code": "xm10-103", "delivery_qty": "2箱×36", "remark": "50×50×50"},
+        {"customer_code": "xm10-99", "delivery_qty": "2箱×48", "remark": "40×29×44"},
+        {"customer_code": "xm10-100", "delivery_qty": "2箱×48", "remark": "40×29×44"},
+        {"customer_code": "-33", "delivery_qty": "2箱×8", "remark": "70×35×28"},
+        {"customer_code": "-17", "delivery_qty": "2箱×12", "remark": "49×40×21"},
+        {"customer_code": "C-88", "delivery_qty": "1箱×10", "remark": ""},
+    ]
+
+    merged = merge_field_and_delivery(field_items, delivery_items)
+    # First 5 field items should all merge 1-to-1 cleanly without phantom delivery rows
+    assert [(m["customer_code"], m["field_qty"], m["delivery_qty"], m["remark"]) for m in merged[:5]] == [
+        ("-17", "2箱×12pcs", "2箱×12pcs", "49×40×21"),
+        ("-33", "2箱×8pcs", "2箱×8pcs", "完; 70×35×28"),
+        ("xm10-99", "2箱×48pcs", "2箱×48pcs", "40×29×44"),
+        ("xm10-100", "2箱×48pcs", "2箱×48pcs", "40×29×44"),
+        ("xm10-103", "2箱×36pcs", "2箱×36pcs", "单色; 50×50×50"),
+    ]
+    # Ambiguous A-88 / B-88 / C-88 remain separated for manual check
+    assert merged[5]["customer_code"] == "A-88"
+    assert "出库单未见此款" in merged[5]["remark"]
+    assert merged[6]["customer_code"] == "B-88"
+    assert "出库单未见此款" in merged[6]["remark"]
+    assert len(merged) == 8
+    assert merged[7]["customer_code"] == "C-88"
+    assert "现场下单图未见此款" in merged[7]["remark"]
+
+
+def test_parse_carton_dimensions() -> None:
+    assert parse_carton_dimensions("49×40×21") == {
+        "carton_length_cm": "49",
+        "carton_width_cm": "40",
+        "carton_height_cm": "21",
+    }
+    assert parse_carton_dimensions("50x50.5x30cm") == {
+        "carton_length_cm": "50",
+        "carton_width_cm": "50.5",
+        "carton_height_cm": "30",
+    }
+    assert parse_carton_dimensions("40.5*29*44; 现场下单图未见此款") == {
+        "carton_length_cm": "40.5",
+        "carton_width_cm": "29",
+        "carton_height_cm": "44",
+    }
+    assert parse_carton_dimensions("2箱×48pcs") is None
+    assert parse_carton_dimensions("0×10×10") is None
+
+
+def test_batch_outbound_commit_backfills_carton_dimensions(auth_client: TestClient) -> None:
+    wh = auth_client.post("/api/warehouses", json={"name": "回填仓"}).json()
+    root = auth_client.post("/api/categories", json={"name": "容器"}).json()
+    child = auth_client.post("/api/categories", json={"name": "罐子", "parent_id": root["id"]}).json()
+
+    p_carton = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "unit": "pcs",
+            "packagings": [{"stock_unit_type": "carton", "packing_qty": 12}],
+        },
+    ).json()
+    pkg_carton_id = p_carton["packagings"][0]["id"]
+    auth_client.post(
+        f"/api/products/{p_carton['id']}/stock/in",
+        json={"product_packaging_id": pkg_carton_id, "quantity": 10},
+    )
+
+    p_loose = auth_client.post(
+        "/api/products",
+        json={
+            "category_id": child["id"],
+            "warehouse_id": wh["id"],
+            "unit": "pcs",
+            "packagings": [{"stock_unit_type": "loose", "packing_qty": None}],
+        },
+    ).json()
+    pkg_loose_id = p_loose["packagings"][0]["id"]
+    auth_client.post(
+        f"/api/products/{p_loose['id']}/stock/in",
+        json={"stock_unit_type": "loose", "quantity": 50},
+    )
+
+    prev = auth_client.post(
+        "/api/inventory/batch-outbound/preview",
+        json={"product_ids": [p_carton["id"], p_loose["id"]]},
+    )
+    assert prev.status_code == 200
+    assert prev.json()["products"][0]["packagings"][0]["carton_length_cm"] is None
+
+    # Reject dimensions on loose packaging
+    bad_loose = auth_client.post(
+        "/api/inventory/batch-outbound/commit",
+        json={
+            "items": [
+                {
+                    "product_id": p_loose["id"],
+                    "product_packaging_id": pkg_loose_id,
+                    "quantity": 5,
+                    "carton_length_cm": "10",
+                    "carton_width_cm": "10",
+                    "carton_height_cm": "10",
+                }
+            ]
+        },
+    )
+    assert bad_loose.status_code == 422
+
+    # Commit carton outbound + backfill dimensions + verify idempotent replay
+    payload = {
+        "items": [
+            {
+                "product_id": p_carton["id"],
+                "product_packaging_id": pkg_carton_id,
+                "quantity": 2,
+                "carton_length_cm": "49",
+                "carton_width_cm": "40",
+                "carton_height_cm": "21",
+            }
+        ],
+        "remark": "送货单 N4100019",
+        "idempotency_key": "backfill-idem-1",
+    }
+    commit_res = auth_client.post("/api/inventory/batch-outbound/commit", json=payload)
+    assert commit_res.status_code == 200, commit_res.text
+    assert commit_res.json() == {"movement_count": 1, "total_cartons": 2, "total_loose_qty": 0}
+
+    reloaded = auth_client.get(f"/api/products/{p_carton['id']}").json()
+    assert reloaded["total_carton_count"] == 8
+    assert reloaded["packagings"][0]["carton_length_cm"] == "49.00"
+    assert reloaded["packagings"][0]["carton_width_cm"] == "40.00"
+    assert reloaded["packagings"][0]["carton_height_cm"] == "21.00"
+
+    replay = auth_client.post("/api/inventory/batch-outbound/commit", json=payload)
+    assert replay.status_code == 200
+    assert replay.json() == {"movement_count": 1, "total_cartons": 2, "total_loose_qty": 0}
+    assert auth_client.get(f"/api/products/{p_carton['id']}").json()["total_carton_count"] == 8

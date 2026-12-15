@@ -1,11 +1,16 @@
 import { parseContentDispositionFilename } from "@/lib/formatters";
 import type {
   AuthUser,
+  BatchMovementAttributionPayload,
   BatchStockOutCommitRequest,
   BatchStockOutCommitResult,
   BatchStockOutPreview,
   CategoryRecord,
   CategoryTreeNode,
+  Customer,
+  CustomerDetail,
+  CustomerMergeResult,
+  CustomerSummary,
   DashboardSummary,
   DataExportPayload,
   DataExportSummary,
@@ -14,6 +19,7 @@ import type {
   DataImportTemplate,
   InventoryMovement,
   InventoryMovementListResponse,
+  MovementAttributionUpdatePayload,
   MovementType,
   Product,
   ProductBatchEditRequest,
@@ -291,6 +297,8 @@ export interface ListMovementsParams {
   movementType?: MovementType | null;
   search?: string;
   warehouseId?: number | null;
+  customerId?: number | null;
+  unattributedOnly?: boolean;
   startDate?: string | null;
   endDate?: string | null;
 }
@@ -316,6 +324,12 @@ export function listInventoryMovements(
   if (params.warehouseId) {
     query.set("warehouse_id", String(params.warehouseId));
   }
+  if (params.customerId) {
+    query.set("customer_id", String(params.customerId));
+  }
+  if (params.unattributedOnly) {
+    query.set("unattributed_only", "true");
+  }
   if (params.startDate) {
     query.set("start_date", params.startDate);
   }
@@ -325,6 +339,72 @@ export function listInventoryMovements(
   return requestJson<InventoryMovementListResponse>(
     `/api/inventory-movements?${query.toString()}`,
   );
+}
+
+export function updateMovementAttribution(
+  movementId: number,
+  payload: MovementAttributionUpdatePayload,
+): Promise<InventoryMovement> {
+  return requestJson<InventoryMovement>(`/api/inventory-movements/${movementId}/attribution`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function batchUpdateMovementAttribution(
+  payload: BatchMovementAttributionPayload,
+): Promise<ProductBatchResult> {
+  return requestJson<ProductBatchResult>("/api/inventory-movements/batch-attribution", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// --- Customers ---
+
+export function listCustomers(search?: string): Promise<CustomerSummary[]> {
+  const query = search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : "";
+  return requestJson<CustomerSummary[]>(`/api/customers${query}`);
+}
+
+export function getCustomerDetail(customerId: number): Promise<CustomerDetail> {
+  return requestJson<CustomerDetail>(`/api/customers/${customerId}`);
+}
+
+export function createCustomer(payload: {
+  name: string;
+  remark?: string | null;
+}): Promise<Customer> {
+  return requestJson<Customer>("/api/customers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCustomer(
+  customerId: number,
+  payload: { name?: string; remark?: string | null },
+): Promise<Customer> {
+  return requestJson<Customer>(`/api/customers/${customerId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteCustomer(customerId: number): Promise<{ message: string }> {
+  return requestJson<{ message: string }>(`/api/customers/${customerId}`, {
+    method: "DELETE",
+  });
+}
+
+export function mergeCustomer(
+  targetCustomerId: number,
+  sourceCustomerId: number,
+): Promise<CustomerMergeResult> {
+  return requestJson<CustomerMergeResult>(`/api/customers/${targetCustomerId}/merge`, {
+    method: "POST",
+    body: JSON.stringify({ source_customer_id: sourceCustomerId }),
+  });
 }
 
 // --- Standardized Data Transfer (JSON / ZIP) ---

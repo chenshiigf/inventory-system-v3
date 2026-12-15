@@ -13,17 +13,20 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import begin_write_transaction
 from app.errors import DomainError
-from app.models import BatchOutboundCommit, InventoryMovement, Product, ProductPackaging
+from app.models import BatchOutboundCommit, InventoryMovement, Product, ProductPackaging, utc_now
 from app.schemas import (
+    BatchMovementAttributionUpdate,
     BatchStockOutCommitRead,
     BatchStockOutCommitRequest,
     BatchStockOutPackagingRead,
     BatchStockOutPreviewRead,
     BatchStockOutProductRead,
+    InventoryMovementAttributionUpdate,
     InventoryMovementListRead,
     StockAdjustmentCreate,
     StockMovementCreate,
 )
+from app.services.customers import resolve_or_create_customer
 from app.services.product_codes import BEIJING
 
 
@@ -80,22 +83,32 @@ def create_stock_movement(
     payload: StockMovementCreate,
 ) -> InventoryMovement:
     """Apply one IN or OUT stock movement atomically and persist the movement log."""
+    if direction == "IN" and (
+        payload.customer_id is not None
+        or payload.customer_name is not None
+        or payload.outbound_date is not None
+    ):
+        raise DomainError("入库操作不能指定客户或出库日期。", status_code=422)
+
     dedup_key = f"mv:{payload.idempotency_key}" if payload.idempotency_key else None
-    payload_hash = (
-        _hash_json(
-            {
-                "movement_type": direction,
-                "product_id": product_id,
-                "product_packaging_id": payload.product_packaging_id,
-                "stock_unit_type": payload.stock_unit_type,
-                "packing_qty": payload.packing_qty,
-                "quantity": payload.quantity,
-                "remark": payload.remark,
-            }
-        )
-        if dedup_key is not None
-        else None
-    )
+    payload_hash = None
+    if dedup_key is not None:
+        hash_payload: dict = {
+            "movement_type": direction,
+            "product_id": product_id,
+            "product_packaging_id": payload.product_packaging_id,
+            "stock_unit_type": payload.stock_unit_type,
+            "packing_qty": payload.packing_qty,
+            "quantity": payload.quantity,
+            "remark": payload.remark,
+        }
+        if payload.customer_id is not None:
+            hash_payload["customer_id"] = payload.customer_id
+        if payload.customer_name is not None:
+            hash_payload["customer_name"] = payload.customer_name
+        if payload.outbound_date is not None:
+            hash_payload["outbound_date"] = payload.outbound_date.isoformat()
+        payload_hash = _hash_json(hash_payload)
 
     begin_write_transaction(db)
     try:
@@ -117,12 +130,23 @@ def create_stock_movement(
             raise DomainError("已停用商品不能进行入库或出库。", status_code=409)
         packaging = _resolve_packaging(db, product, direction, payload)
         _check_expected_cartons(product, packaging, payload.expected_carton_count)
+        customer = (
+            resolve_or_create_customer(
+                db,
+                customer_id=payload.customer_id,
+                customer_name=payload.customer_name,
+            )
+            if direction == "OUT"
+            else None
+        )
         movement = _apply_packaging_movement(
             db,
             product=product,
             packaging=packaging,
             direction=direction,
             quantity=payload.quantity,
+            customer_id=customer.id if customer is not None else None,
+            outbound_date=payload.outbound_date if direction == "OUT" else None,
             remark=payload.remark,
             idempotency_key=dedup_key,
             payload_hash=payload_hash,
@@ -256,6 +280,9 @@ def get_batch_stock_out_preview(
                         stock_unit_type=packaging.stock_unit_type,
                         packing_qty=packaging.packing_qty,
                         carton_count=packaging.carton_count,
+                        carton_length_cm=packaging.carton_length_cm,
+                        carton_width_cm=packaging.carton_width_cm,
+                        carton_height_cm=packaging.carton_height_cm,
                         sort_order=packaging.sort_order,
                     )
                     for packaging in product.packagings
@@ -274,21 +301,35 @@ def _resolve_batch_dedup_key(payload: BatchStockOutCommitRequest) -> str | None:
     return None
 
 
+def _batch_commit_item_hash_dict(item) -> dict:
+    row = {
+        "product_id": item.product_id,
+        "product_packaging_id": item.product_packaging_id,
+        "quantity": item.quantity,
+    }
+    if item.carton_length_cm is not None:
+        row["carton_dims"] = [
+            str(item.carton_length_cm),
+            str(item.carton_width_cm),
+            str(item.carton_height_cm),
+        ]
+    return row
+
+
 def _batch_commit_payload_hash(payload: BatchStockOutCommitRequest) -> str:
-    canonical = {
+    canonical: dict = {
         "items": sorted(
-            (
-                {
-                    "product_id": item.product_id,
-                    "product_packaging_id": item.product_packaging_id,
-                    "quantity": item.quantity,
-                }
-                for item in payload.items
-            ),
+            (_batch_commit_item_hash_dict(item) for item in payload.items),
             key=lambda row: (row["product_id"], row["product_packaging_id"]),
         ),
         "remark": payload.remark,
     }
+    if payload.customer_id is not None:
+        canonical["customer_id"] = payload.customer_id
+    if payload.customer_name is not None:
+        canonical["customer_name"] = payload.customer_name
+    if payload.outbound_date is not None:
+        canonical["outbound_date"] = payload.outbound_date.isoformat()
     return _hash_json(canonical)
 
 
@@ -331,6 +372,13 @@ def commit_batch_stock_out(
         if missing:
             raise DomainError("所选商品已不存在，请返回商品库存后重新选择。", status_code=404)
 
+        customer = resolve_or_create_customer(
+            db,
+            customer_id=payload.customer_id,
+            customer_name=payload.customer_name,
+        )
+        customer_id = customer.id if customer is not None else None
+
         movements: list[InventoryMovement] = []
         for item in payload.items:
             product = products_by_id[item.product_id]
@@ -341,6 +389,13 @@ def commit_batch_stock_out(
             if packaging is None:
                 raise DomainError("包装规格已变化，请刷新工作台后重试。", status_code=409)
             _check_expected_cartons(product, packaging, item.expected_carton_count)
+            if item.carton_length_cm is not None:
+                if packaging.stock_unit_type == "loose":
+                    raise DomainError("散件库存不能填写外箱尺寸。", status_code=422)
+                packaging.carton_length_cm = item.carton_length_cm
+                packaging.carton_width_cm = item.carton_width_cm
+                packaging.carton_height_cm = item.carton_height_cm
+                product.updated_at = utc_now()
             movements.append(
                 _apply_packaging_movement(
                     db,
@@ -348,6 +403,8 @@ def commit_batch_stock_out(
                     packaging=packaging,
                     direction="OUT",
                     quantity=item.quantity,
+                    customer_id=customer_id,
+                    outbound_date=payload.outbound_date,
                     remark=payload.remark,
                 )
             )
@@ -397,6 +454,8 @@ def list_inventory_movements(
     movement_type: Literal["IN", "OUT", "ADJUST"] | None = None,
     search: str | None = None,
     warehouse_id: int | None = None,
+    customer_id: int | None = None,
+    unattributed_only: bool = False,
     start_date: date | None = None,
     end_date: date | None = None,
 ) -> InventoryMovementListRead:
@@ -407,6 +466,11 @@ def list_inventory_movements(
         filters.append(InventoryMovement.product_packaging_id == product_packaging_id)
     if movement_type is not None:
         filters.append(InventoryMovement.movement_type == movement_type)
+    if customer_id is not None:
+        filters.append(InventoryMovement.customer_id == customer_id)
+    if unattributed_only:
+        filters.append(InventoryMovement.movement_type == "OUT")
+        filters.append(InventoryMovement.customer_id.is_(None))
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
         filters.append(
@@ -437,6 +501,7 @@ def list_inventory_movements(
     statement = select(InventoryMovement).options(
         joinedload(InventoryMovement.product),
         joinedload(InventoryMovement.warehouse),
+        joinedload(InventoryMovement.customer),
     )
     count_statement = select(func.count(InventoryMovement.id))
     if filters:
@@ -454,6 +519,90 @@ def list_inventory_movements(
     return InventoryMovementListRead(items=items, total=total, page=page, page_size=page_size)
 
 
+def update_movement_attribution(
+    db: Session,
+    *,
+    movement_id: int,
+    payload: InventoryMovementAttributionUpdate,
+) -> InventoryMovement:
+    """Update customer, outbound_date, or remark on an existing OUT movement without touching stock."""
+    begin_write_transaction(db)
+    try:
+        movement = db.get(InventoryMovement, movement_id)
+        if movement is None:
+            raise DomainError("库存流水不存在。", status_code=404)
+        if movement.movement_type != "OUT":
+            raise DomainError("仅出库流水支持修改客户归属与出库日期。", status_code=409)
+
+        if {"customer_id", "customer_name"} & payload.model_fields_set:
+            if payload.customer_id is None and payload.customer_name is None:
+                movement.customer_id = None
+            else:
+                customer = resolve_or_create_customer(
+                    db,
+                    customer_id=payload.customer_id,
+                    customer_name=payload.customer_name,
+                )
+                movement.customer_id = customer.id if customer is not None else None
+
+        if "outbound_date" in payload.model_fields_set:
+            movement.outbound_date = payload.outbound_date
+        if "remark" in payload.model_fields_set:
+            movement.remark = payload.remark
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return _reload_movement(db, movement_id)
+
+
+def batch_update_movement_attribution(
+    db: Session,
+    *,
+    payload: BatchMovementAttributionUpdate,
+) -> int:
+    """Batch-assign customer and/or outbound_date on existing OUT movements without touching stock."""
+    movement_ids = list(dict.fromkeys(payload.movement_ids))
+    update_customer = bool({"customer_id", "customer_name"} & payload.model_fields_set)
+    update_date = "outbound_date" in payload.model_fields_set
+
+    begin_write_transaction(db)
+    try:
+        movements = list(
+            db.scalars(
+                select(InventoryMovement).where(InventoryMovement.id.in_(movement_ids))
+            ).all()
+        )
+        if len(movements) != len(movement_ids):
+            raise DomainError("部分库存流水不存在，请刷新后重试。", status_code=404)
+        if any(m.movement_type != "OUT" for m in movements):
+            raise DomainError("仅出库流水支持批量修改客户归属与出库日期。", status_code=409)
+
+        resolved_customer_id: int | None = None
+        if update_customer and (payload.customer_id is not None or payload.customer_name is not None):
+            customer = resolve_or_create_customer(
+                db,
+                customer_id=payload.customer_id,
+                customer_name=payload.customer_name,
+            )
+            resolved_customer_id = customer.id if customer is not None else None
+
+        for movement in movements:
+            if update_customer:
+                movement.customer_id = resolved_customer_id
+            if update_date:
+                movement.outbound_date = payload.outbound_date
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return len(movements)
+
+
 def _apply_packaging_movement(
     db: Session,
     *,
@@ -462,6 +611,8 @@ def _apply_packaging_movement(
     direction: MovementDirection,
     quantity: int,
     remark: str | None,
+    customer_id: int | None = None,
+    outbound_date: date | None = None,
     idempotency_key: str | None = None,
     payload_hash: str | None = None,
 ) -> InventoryMovement:
@@ -476,6 +627,8 @@ def _apply_packaging_movement(
         product_id=product.id,
         product_packaging_id=packaging.id,
         warehouse_id=product.warehouse_id,
+        customer_id=customer_id,
+        outbound_date=outbound_date,
         movement_type=direction,
         quantity=quantity,
         before_carton_count=before,
@@ -566,6 +719,7 @@ def _reload_movement(db: Session, movement_id: int) -> InventoryMovement:
         .options(
             joinedload(InventoryMovement.product),
             joinedload(InventoryMovement.warehouse),
+            joinedload(InventoryMovement.customer),
         )
         .where(InventoryMovement.id == movement_id)
     )

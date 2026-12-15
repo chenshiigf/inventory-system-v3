@@ -12,12 +12,15 @@ from app.auth import require_auth
 from app.database import get_db
 from app.models import InventoryMovement
 from app.schemas import (
+    BatchMovementAttributionUpdate,
     BatchStockOutCommitRead,
     BatchStockOutCommitRequest,
     BatchStockOutPreviewRead,
     BatchStockOutPreviewRequest,
+    InventoryMovementAttributionUpdate,
     InventoryMovementListRead,
     InventoryMovementRead,
+    ProductBatchResult,
     StockAdjustmentCreate,
     StockMovementCreate,
 )
@@ -121,6 +124,8 @@ def list_inventory_movements(
     movement_type: Annotated[Literal["IN", "OUT", "ADJUST"] | None, Query()] = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
     warehouse_id: Annotated[int | None, Query(ge=1)] = None,
+    customer_id: Annotated[int | None, Query(ge=1)] = None,
+    unattributed_only: bool = False,
     start_date: date | None = None,
     end_date: date | None = None,
 ) -> InventoryMovementListRead:
@@ -133,6 +138,39 @@ def list_inventory_movements(
         movement_type=movement_type,
         search=search,
         warehouse_id=warehouse_id,
+        customer_id=customer_id,
+        unattributed_only=unattributed_only,
         start_date=start_date,
         end_date=end_date,
     )
+
+
+@router.patch(
+    "/inventory-movements/{movement_id}/attribution",
+    response_model=InventoryMovementRead,
+)
+def update_movement_attribution(
+    movement_id: Annotated[int, Path(ge=1)],
+    payload: InventoryMovementAttributionUpdate,
+    db: Annotated[Session, Depends(get_db)],
+) -> InventoryMovement:
+    return inventory_service.update_movement_attribution(
+        db,
+        movement_id=movement_id,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/inventory-movements/batch-attribution",
+    response_model=ProductBatchResult,
+)
+def batch_update_movement_attribution(
+    payload: BatchMovementAttributionUpdate,
+    db: Annotated[Session, Depends(get_db)],
+) -> ProductBatchResult:
+    updated_count = inventory_service.batch_update_movement_attribution(
+        db,
+        payload=payload,
+    )
+    return ProductBatchResult(updated_count=updated_count)

@@ -193,6 +193,9 @@ export interface BatchStockOutPackaging {
   stock_unit_type?: StockUnitType;
   packing_qty: number | null;
   carton_count: number;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
   sort_order: number;
 }
 
@@ -216,10 +219,16 @@ export interface BatchStockOutCommitItem {
   product_id: number;
   product_packaging_id: number;
   quantity: number;
+  carton_length_cm?: string | number | null;
+  carton_width_cm?: string | number | null;
+  carton_height_cm?: string | number | null;
 }
 
 export interface BatchStockOutCommitRequest {
   items: BatchStockOutCommitItem[];
+  customer_id?: number | null;
+  customer_name?: string | null;
+  outbound_date?: string | null;
   remark?: string | null;
   idempotency_key?: string | null;
   outbound_task_id?: string | null;
@@ -236,6 +245,9 @@ export interface StockMovementCreatePayload {
   stock_unit_type?: StockUnitType | null;
   packing_qty?: number | null;
   quantity: number;
+  customer_id?: number | null;
+  customer_name?: string | null;
+  outbound_date?: string | null;
   remark?: string | null;
 }
 
@@ -254,6 +266,9 @@ export interface InventoryMovement {
   product_packaging_id: number | null;
   warehouse_id: number | null;
   warehouse_name: string | null;
+  customer_id?: number | null;
+  customer_name?: string | null;
+  outbound_date?: string | null;
   movement_type: MovementType;
   quantity: number;
   before_carton_count: number;
@@ -263,6 +278,96 @@ export interface InventoryMovement {
   unit_snapshot: string | null;
   remark: string | null;
   created_at: string;
+}
+
+export interface MovementAttributionUpdatePayload {
+  customer_id?: number | null;
+  customer_name?: string | null;
+  outbound_date?: string | null;
+  remark?: string | null;
+}
+
+export interface BatchMovementAttributionPayload {
+  movement_ids: number[];
+  customer_id?: number | null;
+  customer_name?: string | null;
+  outbound_date?: string | null;
+}
+
+export interface Customer {
+  id: number;
+  name: string;
+  remark: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerSummary {
+  id: number;
+  name: string;
+  remark: string | null;
+  order_count: number;
+  product_count: number;
+  total_cartons: number;
+  total_loose_qty: number;
+  total_pieces: number;
+  last_outbound_date: string | null;
+  last_movement_at: string | null;
+}
+
+export interface CustomerMergeResult {
+  target_customer: Customer;
+  merged_movement_count: number;
+}
+
+export interface CustomerOrderItem {
+  movement_id: number;
+  product_id: number;
+  product_code: string | null;
+  original_product_code: string | null;
+  image_path: string | null;
+  size: string;
+  warehouse_name: string | null;
+  stock_unit_type_snapshot: StockUnitType;
+  packing_qty_snapshot: number | null;
+  unit_snapshot: string | null;
+  quantity: number;
+  total_pieces: number | null;
+  remark: string | null;
+  created_at: string;
+}
+
+export interface CustomerOrder {
+  outbound_date: string | null;
+  product_count: number;
+  item_count: number;
+  total_cartons: number;
+  total_loose_qty: number;
+  total_pieces: number;
+  latest_created_at: string;
+  items: CustomerOrderItem[];
+}
+
+export interface CustomerProductSummary {
+  product_id: number;
+  product_code: string | null;
+  original_product_code: string | null;
+  image_path: string | null;
+  size: string;
+  unit: ProductUnit | null;
+  order_count: number;
+  movement_count: number;
+  total_cartons: number;
+  total_loose_qty: number;
+  total_pieces: number;
+  last_outbound_date: string | null;
+  last_movement_at: string;
+}
+
+export interface CustomerDetail {
+  customer: CustomerSummary;
+  orders: CustomerOrder[];
+  products: CustomerProductSummary[];
 }
 
 export interface InventoryMovementListResponse {

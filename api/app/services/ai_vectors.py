@@ -251,6 +251,15 @@ def _category_paths_map(db: Session) -> dict[int, str]:
     return out
 
 
+def _format_dim_str(value: object) -> str | None:
+    if value is None:
+        return None
+    text = format(value, "f") if not isinstance(value, str) else value
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
 def serialize_candidate_product(product: Product, category_paths: dict[int, str]) -> dict[str, Any]:
     return {
         "product_id": product.id,
@@ -271,6 +280,9 @@ def serialize_candidate_product(product: Product, category_paths: dict[int, str]
                 "stock_unit_type": pkg.stock_unit_type,
                 "packing_qty": pkg.packing_qty,
                 "carton_count": pkg.carton_count,
+                "carton_length_cm": _format_dim_str(pkg.carton_length_cm),
+                "carton_width_cm": _format_dim_str(pkg.carton_width_cm),
+                "carton_height_cm": _format_dim_str(pkg.carton_height_cm),
                 "sort_order": pkg.sort_order,
             }
             for pkg in product.packagings

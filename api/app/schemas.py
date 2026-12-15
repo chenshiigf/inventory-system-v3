@@ -25,6 +25,7 @@ PositiveInt = Annotated[int, Field(gt=0, strict=True)]
 NonNegativeInt = Annotated[int, Field(ge=0, strict=True)]
 CategoryId = Annotated[int, Field(gt=0, strict=True)]
 WarehouseId = Annotated[int, Field(gt=0, strict=True)]
+CustomerId = Annotated[int, Field(gt=0, strict=True)]
 ProductPrice = Annotated[
     Decimal,
     Field(ge=Decimal("0"), max_digits=12, decimal_places=2),
@@ -41,7 +42,19 @@ WarehouseName = Annotated[
     str,
     StringConstraints(min_length=1, max_length=100, strip_whitespace=True),
 ]
+CustomerName = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=100, strip_whitespace=True),
+]
 SortOrder = Annotated[int, Field(ge=0, strict=True)]
+
+
+def _validate_exclusive_customer_ref(
+    customer_id: int | None,
+    customer_name: str | None,
+) -> None:
+    if customer_id is not None and customer_name is not None:
+        raise ValueError("customer_id 与 customer_name 不能同时填写")
 
 
 def validate_image_path(value: str | None) -> str | None:
@@ -532,6 +545,9 @@ class BatchStockOutPackagingRead(BaseModel):
     stock_unit_type: StockUnitType = "carton"
     packing_qty: int | None
     carton_count: int
+    carton_length_cm: Decimal | None = None
+    carton_width_cm: Decimal | None = None
+    carton_height_cm: Decimal | None = None
     sort_order: int
 
 
@@ -558,15 +574,41 @@ class BatchStockOutItem(BaseModel):
     product_packaging_id: PositiveInt
     quantity: PositiveInt
     expected_carton_count: Annotated[int, Field(strict=True)] | None = None
+    carton_length_cm: CartonDimensionCm | None = None
+    carton_width_cm: CartonDimensionCm | None = None
+    carton_height_cm: CartonDimensionCm | None = None
+
+    @field_validator("carton_length_cm", "carton_width_cm", "carton_height_cm", mode="before")
+    @classmethod
+    def normalize_empty_dimension(cls, value: object) -> object:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def validate_optional_carton_dimensions(self) -> "BatchStockOutItem":
+        _validate_carton_dimensions(
+            "carton",
+            self.carton_length_cm,
+            self.carton_width_cm,
+            self.carton_height_cm,
+        )
+        return self
 
 
 class BatchStockOutCommitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[BatchStockOutItem] = Field(min_length=1, max_length=1000)
+    customer_id: CustomerId | None = None
+    customer_name: CustomerName | None = None
+    outbound_date: date | None = None
     remark: str | None = Field(default=None, max_length=200)
     idempotency_key: str | None = Field(default=None, max_length=120)
     outbound_task_id: str | None = Field(default=None, max_length=120)
+
+    @field_validator("customer_name", mode="before")
+    @classmethod
+    def normalize_customer_name(cls, value: object) -> object:
+        return _empty_str_to_none(value)
 
     @field_validator("remark")
     @classmethod
@@ -585,6 +627,7 @@ class BatchStockOutCommitRequest(BaseModel):
 
     @model_validator(mode="after")
     def packaging_rows_must_be_unique_and_bounded(self) -> "BatchStockOutCommitRequest":
+        _validate_exclusive_customer_ref(self.customer_id, self.customer_name)
         keys = [(item.product_id, item.product_packaging_id) for item in self.items]
         if len(keys) != len(set(keys)):
             raise ValueError("a packaging can only be submitted once")
@@ -606,12 +649,21 @@ class StockMovementCreate(BaseModel):
     stock_unit_type: StockUnitType | None = None
     packing_qty: PositiveInt | None = None
     quantity: PositiveInt
+    customer_id: CustomerId | None = None
+    customer_name: CustomerName | None = None
+    outbound_date: date | None = None
     remark: str | None = Field(default=None, max_length=2000)
     idempotency_key: str | None = Field(default=None, max_length=120)
     expected_carton_count: Annotated[int, Field(strict=True)] | None = None
 
+    @field_validator("customer_name", mode="before")
+    @classmethod
+    def normalize_customer_name(cls, value: object) -> object:
+        return _empty_str_to_none(value)
+
     @model_validator(mode="after")
     def validate_loose_movement(self) -> "StockMovementCreate":
+        _validate_exclusive_customer_ref(self.customer_id, self.customer_name)
         if self.stock_unit_type == "loose" and self.packing_qty is not None:
             raise ValueError("散件出入库不能指定每箱装箱数")
         return self
@@ -669,6 +721,9 @@ class InventoryMovementRead(BaseModel):
     product_packaging_id: int | None
     warehouse_id: int | None
     warehouse_name: str | None = None
+    customer_id: int | None = None
+    customer_name: str | None = None
+    outbound_date: date | None = None
     movement_type: MovementType
     quantity: int
     before_carton_count: int
@@ -680,11 +735,172 @@ class InventoryMovementRead(BaseModel):
     created_at: datetime
 
 
+class InventoryMovementAttributionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: CustomerId | None = None
+    customer_name: CustomerName | None = None
+    outbound_date: date | None = None
+    remark: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("customer_name", "remark", mode="before")
+    @classmethod
+    def normalize_optional_text(cls, value: object) -> object:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def validate_attribution(self) -> "InventoryMovementAttributionUpdate":
+        if not self.model_fields_set:
+            raise ValueError("至少需要修改一个字段")
+        _validate_exclusive_customer_ref(self.customer_id, self.customer_name)
+        return self
+
+
+class BatchMovementAttributionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    movement_ids: list[PositiveInt] = Field(min_length=1, max_length=200)
+    customer_id: CustomerId | None = None
+    customer_name: CustomerName | None = None
+    outbound_date: date | None = None
+
+    @field_validator("customer_name", mode="before")
+    @classmethod
+    def normalize_customer_name(cls, value: object) -> object:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def validate_batch_attribution(self) -> "BatchMovementAttributionUpdate":
+        if not (self.model_fields_set & {"customer_id", "customer_name", "outbound_date"}):
+            raise ValueError("至少需要指定客户或出库日期")
+        _validate_exclusive_customer_ref(self.customer_id, self.customer_name)
+        return self
+
+
 class InventoryMovementListRead(BaseModel):
     items: list[InventoryMovementRead]
     total: int
     page: int
     page_size: int
+
+
+# --- Customers ---
+
+
+class CustomerCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: CustomerName
+    remark: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("remark", mode="before")
+    @classmethod
+    def normalize_remark(cls, value: object) -> object:
+        return _empty_str_to_none(value)
+
+
+class CustomerUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: CustomerName | None = None
+    remark: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("remark", mode="before")
+    @classmethod
+    def normalize_remark(cls, value: object) -> object:
+        return _empty_str_to_none(value)
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "CustomerUpdate":
+        if not self.model_fields_set:
+            raise ValueError("至少需要修改一个客户字段")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("客户名称不能为空")
+        return self
+
+
+class CustomerMergeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_customer_id: CustomerId
+
+
+class CustomerRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    remark: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CustomerSummaryRead(BaseModel):
+    id: int
+    name: str
+    remark: str | None
+    order_count: int
+    product_count: int
+    total_cartons: int
+    total_loose_qty: int = 0
+    total_pieces: int = 0
+    last_outbound_date: date | None = None
+    last_movement_at: datetime | None = None
+
+
+class CustomerMergeResult(BaseModel):
+    target_customer: CustomerRead
+    merged_movement_count: int = Field(ge=0)
+
+
+class CustomerOrderItemRead(BaseModel):
+    movement_id: int
+    product_id: int
+    product_code: str | None = None
+    original_product_code: str | None = None
+    image_path: str | None = None
+    size: str
+    warehouse_name: str | None = None
+    stock_unit_type_snapshot: StockUnitType = "carton"
+    packing_qty_snapshot: int | None = None
+    unit_snapshot: str | None = None
+    quantity: int
+    total_pieces: int | None = None
+    remark: str | None = None
+    created_at: datetime
+
+
+class CustomerOrderRead(BaseModel):
+    outbound_date: date | None
+    product_count: int
+    item_count: int
+    total_cartons: int
+    total_loose_qty: int = 0
+    total_pieces: int = 0
+    latest_created_at: datetime
+    items: list[CustomerOrderItemRead]
+
+
+class CustomerProductSummaryRead(BaseModel):
+    product_id: int
+    product_code: str | None = None
+    original_product_code: str | None = None
+    image_path: str | None = None
+    size: str
+    unit: ProductUnit | None = None
+    order_count: int
+    movement_count: int
+    total_cartons: int
+    total_loose_qty: int = 0
+    total_pieces: int = 0
+    last_outbound_date: date | None = None
+    last_movement_at: datetime
+
+
+class CustomerDetailRead(BaseModel):
+    customer: CustomerSummaryRead
+    orders: list[CustomerOrderRead]
+    products: list[CustomerProductSummaryRead]
 
 
 # --- Dashboard ---

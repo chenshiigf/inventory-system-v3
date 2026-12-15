@@ -1,13 +1,14 @@
-"""Core ORM models for Inventory System v3 (6 tables)."""
+"""Core ORM models for Inventory System v3."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -272,6 +273,21 @@ class ProductPackaging(Base):
         ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
+class Customer(Base):
+    __tablename__ = "customers"
+    __table_args__ = (
+        Index("uq_customers_name_nocase", text("name COLLATE NOCASE"), unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    remark: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+
 class InventoryMovement(Base):
     """Persisted record of one IN, OUT, or ADJUST stock operation."""
 
@@ -314,6 +330,16 @@ class InventoryMovement(Base):
         nullable=True,
         index=True,
     )
+    customer_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "customers.id",
+            name="fk_inventory_movements_customer_id_customers",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+    )
+    outbound_date: Mapped[date | None] = mapped_column(Date(), nullable=True, index=True)
     movement_type: Mapped[str] = mapped_column(String(6), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     before_carton_count: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -332,6 +358,7 @@ class InventoryMovement(Base):
 
     product: Mapped[Product | None] = relationship()
     warehouse: Mapped[Warehouse | None] = relationship()
+    customer: Mapped[Customer | None] = relationship()
 
     @property
     def product_code(self) -> str | None:
@@ -348,6 +375,10 @@ class InventoryMovement(Base):
     @property
     def warehouse_name(self) -> str | None:
         return self.warehouse.name if self.warehouse is not None else None
+
+    @property
+    def customer_name(self) -> str | None:
+        return self.customer.name if self.customer is not None else None
 
 
 class BatchOutboundCommit(Base):

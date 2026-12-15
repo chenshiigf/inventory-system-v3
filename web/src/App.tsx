@@ -2,6 +2,8 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { ProtectedRoute } from "@/auth/AuthContext";
 import AppLayout from "@/components/AppLayout";
 import CategoriesPage from "@/pages/CategoriesPage";
+import CustomerDetailPage from "@/pages/CustomerDetailPage";
+import CustomersPage from "@/pages/CustomersPage";
 import DashboardPage from "@/pages/DashboardPage";
 import ImportExportPage from "@/pages/ImportExportPage";
 import LoginPage from "@/pages/LoginPage";
@@ -25,6 +27,8 @@ export default function App() {
                 <Route path="/products" element={<ProductsPage />} />
                 <Route path="/products/:id" element={<ProductDetailPage />} />
                 <Route path="/inventory-movements" element={<MovementsPage />} />
+                <Route path="/customers" element={<CustomersPage />} />
+                <Route path="/customers/:id" element={<CustomerDetailPage />} />
                 <Route path="/visual-outbound" element={<VisualOutboundPage />} />
                 <Route path="/import-export" element={<ImportExportPage />} />
                 <Route path="/categories" element={<CategoriesPage />} />

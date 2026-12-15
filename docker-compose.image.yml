@@ -1,0 +1,4 @@
+services:
+  inventory:
+    image: ${INVENTORY_IMAGE:?请在 .env 中配置 INVENTORY_IMAGE 镜像地址}
+    pull_policy: always

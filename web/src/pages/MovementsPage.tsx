@@ -1,9 +1,12 @@
 import { SearchOutlined } from "@ant-design/icons";
-import { Alert, Button, Input, Select, Space, Table, Tag } from "antd";
+import { Alert, App, Button, Input, Select, Space, Table, Tag } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import * as api from "@/api/inventory";
+import MovementAttributionModal, {
+  type MovementAttributionTarget,
+} from "@/components/MovementAttributionModal";
 import ProductImageThumb from "@/components/ProductImageThumb";
 import {
   formatBeijingTime,
@@ -13,7 +16,12 @@ import {
   getMovementDelta,
   getMovementLabel,
 } from "@/lib/formatters";
-import type { InventoryMovement, MovementType, Warehouse } from "@/types/inventory";
+import type {
+  CustomerSummary,
+  InventoryMovement,
+  MovementType,
+  Warehouse,
+} from "@/types/inventory";
 
 function parseIntParam(value: string | null): number | null {
   if (!value || !/^\d+$/.test(value)) {
@@ -30,6 +38,7 @@ function movementTagColor(type: MovementType): string {
 }
 
 export default function MovementsPage() {
+  const { message } = App.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const filters = useMemo(() => {
@@ -49,6 +58,8 @@ export default function MovementsPage() {
       search: searchParams.get("search") ?? "",
       movementType,
       warehouseId: parseIntParam(searchParams.get("warehouse_id")),
+      customerId: parseIntParam(searchParams.get("customer_id")),
+      unattributedOnly: searchParams.get("unattributed_only") === "true",
       startDate: searchParams.get("start_date") ?? "",
       endDate: searchParams.get("end_date") ?? "",
     };
@@ -56,21 +67,34 @@ export default function MovementsPage() {
 
   const [searchDraft, setSearchDraft] = useState(filters.search);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [customers, setCustomers] = useState<CustomerSummary[]>([]);
   const [items, setItems] = useState<InventoryMovement[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+  const [attributionTarget, setAttributionTarget] =
+    useState<MovementAttributionTarget | null>(null);
 
   useEffect(() => {
     setSearchDraft(filters.search);
   }, [filters.search]);
+
+  const loadCustomers = useCallback(async () => {
+    try {
+      setCustomers(await api.listCustomers());
+    } catch {
+      setCustomers([]);
+    }
+  }, []);
 
   useEffect(() => {
     api
       .listWarehouses()
       .then(setWarehouses)
       .catch(() => setWarehouses([]));
-  }, []);
+    void loadCustomers();
+  }, [loadCustomers]);
 
   const updateParams = useCallback(
     (patch: Record<string, string | number | null | undefined>) => {
@@ -98,11 +122,14 @@ export default function MovementsPage() {
         movementType: filters.movementType,
         search: filters.search,
         warehouseId: filters.warehouseId,
+        customerId: filters.customerId,
+        unattributedOnly: filters.unattributedOnly,
         startDate: filters.startDate || null,
         endDate: filters.endDate || null,
       });
       setItems(resp.items);
       setTotal(resp.total);
+      setSelectedRowKeys([]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载库存流水失败。");
     } finally {
@@ -208,10 +235,54 @@ export default function MovementsPage() {
       ),
     },
     {
+      title: "客户 / 出库日期",
+      key: "customer",
+      width: 152,
+      render: (_v, row) => {
+        if (row.movement_type !== "OUT") {
+          return <span style={{ color: "#9aa4b4" }}>—</span>;
+        }
+        return (
+          <div className="code-cell">
+            {row.customer_id && row.customer_name ? (
+              <Link to={`/customers/${row.customer_id}`} className="code-primary">
+                {row.customer_name}
+              </Link>
+            ) : (
+              <Tag color="default" style={{ width: "fit-content", marginInlineEnd: 0 }}>
+                未归类
+              </Tag>
+            )}
+            {row.outbound_date && (
+              <span className="code-secondary">单日：{row.outbound_date}</span>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       title: "备注",
       dataIndex: "remark",
       key: "remark",
       render: (val: string | null) => val || <span style={{ color: "#9aa4b4" }}>—</span>,
+    },
+    {
+      title: "操作",
+      key: "actions",
+      width: 76,
+      align: "center",
+      render: (_v, row) =>
+        row.movement_type === "OUT" ? (
+          <Button
+            type="link"
+            size="small"
+            onClick={() => setAttributionTarget({ mode: "single", movement: row })}
+          >
+            归属
+          </Button>
+        ) : (
+          <span style={{ color: "#9aa4b4" }}>—</span>
+        ),
     },
   ];
 
@@ -253,6 +324,34 @@ export default function MovementsPage() {
             { value: "ADJUST", label: "库存调整" },
           ]}
           onChange={(val) => updateParams({ movement_type: val ?? null, page: 1 })}
+        />
+
+        <Select
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          placeholder="全部客户"
+          style={{ width: 168 }}
+          value={
+            filters.unattributedOnly
+              ? "unattributed"
+              : filters.customerId
+                ? String(filters.customerId)
+                : undefined
+          }
+          options={[
+            { value: "unattributed", label: "未归类出库" },
+            ...customers.map((c) => ({ value: String(c.id), label: c.name })),
+          ]}
+          onChange={(val) => {
+            if (val === "unattributed") {
+              updateParams({ unattributed_only: "true", customer_id: null, page: 1 });
+            } else if (val) {
+              updateParams({ unattributed_only: null, customer_id: Number(val), page: 1 });
+            } else {
+              updateParams({ unattributed_only: null, customer_id: null, page: 1 });
+            }
+          }}
         />
 
         <Space size="small">
@@ -299,6 +398,8 @@ export default function MovementsPage() {
 
         {(filters.warehouseId ||
           filters.movementType ||
+          filters.customerId ||
+          filters.unattributedOnly ||
           filters.startDate ||
           filters.endDate ||
           filters.search ||
@@ -312,6 +413,17 @@ export default function MovementsPage() {
             重置筛选
           </Button>
         )}
+
+        {selectedRowKeys.length > 0 && (
+          <Button
+            type="primary"
+            onClick={() =>
+              setAttributionTarget({ mode: "batch", movementIds: selectedRowKeys })
+            }
+          >
+            批量归类（已选 {selectedRowKeys.length} 条）
+          </Button>
+        )}
       </div>
 
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
@@ -323,7 +435,12 @@ export default function MovementsPage() {
           columns={columns}
           dataSource={items}
           loading={loading}
-          scroll={{ x: 1060 }}
+          rowSelection={{
+            selectedRowKeys,
+            onChange: (keys) => setSelectedRowKeys(keys as number[]),
+            getCheckboxProps: (row) => ({ disabled: row.movement_type !== "OUT" }),
+          }}
+          scroll={{ x: 1240 }}
           pagination={{
             current: filters.page,
             pageSize: filters.pageSize,
@@ -339,6 +456,18 @@ export default function MovementsPage() {
           }}
         />
       </div>
+
+      <MovementAttributionModal
+        open={Boolean(attributionTarget)}
+        target={attributionTarget}
+        customers={customers}
+        onCancel={() => setAttributionTarget(null)}
+        onSuccess={async () => {
+          setAttributionTarget(null);
+          message.success("出库归属已更新");
+          await Promise.all([loadMovements(), loadCustomers()]);
+        }}
+      />
     </div>
   );
 }
